@@ -2,6 +2,11 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [Unreleased]
+
+### Fixed
+- 填了“固定译法”后，译过的句子仍取缓存里的旧译名；现在只重译用得上这条译法的句子。
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

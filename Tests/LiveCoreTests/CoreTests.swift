@@ -202,6 +202,13 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         #expect(Prompt.parse("```json\n{\"1\":\"你好\",\"3\":5}\n```", items: ["Hello", "x", "y"]) == ["你好", nil, nil])
         #expect(Prompt.parse("抱歉", items: ["a"]) == [nil])
     }
+    @Test func glossaryChangesOnlyAffectedKeys() {
+        func key(_ s: String, _ g: [String: String]) -> String { TranslationCache.key(s, engine: "m|app", target: "zh-Hans", glossary: g) }
+        #expect(key("Eve  is here", [:]) == "\(Prompt.version)|m|app|zh-Hans|Eve is here")
+        #expect(key("Eve is here", ["eve": "伊芙"]) != key("Eve is here", [:]))
+        #expect(key("Eve is here", ["Eve": "伊芙"]) != key("Eve is here", ["Eve": "夏娃"]))
+        #expect(key("Settings", ["Eve": "伊芙"]) == key("Settings", [:]))
+    }
     @Test func cachePersists() throws {
         let u = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         TranslationCache(url: u).set("k", "值")
