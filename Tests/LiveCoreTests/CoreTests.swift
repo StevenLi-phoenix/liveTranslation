@@ -36,6 +36,10 @@ let screen = CGSize(width: 1280, height: 720)
         #expect(p.map(\.text) == ["CIRCULATORY SYSTEM", "NO CYBERWARE TO INSTALL"])
         #expect(p.allSatisfy { $0.alignment == .trailing })
     }
+    @Test func nearlyFlushTitlesJoin() {
+        #expect(Layout.paragraphs([line("NERVOUS", 573, 715, 100, 25), line("SYSTEM", 583, 749, 90, 23)]).map(\.text) == ["NERVOUS SYSTEM"])
+        #expect(Layout.paragraphs([line("Continue", 100, 100, 110), line("Settings", 100, 130, 110), line("Quit", 100, 160, 60)]).count == 3)
+    }
     @Test func widerGapEndsParagraph() {
         let p = Layout.paragraphs([line("Some call these decks battleships. When it comes", 0, 0, 330, 18), line("to system security and fortified anti-theft", 0, 20, 280, 18), line("protocols, it's a foolproof piece of machinery.", 0, 40, 300, 18), line("a weight row below", 0, 74, 140, 18)])
         #expect(p.count == 2)
@@ -128,6 +132,13 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         t.ingest([Paragraph(lines: [a]), Paragraph(lines: [b])], capturedAt: 0.3, frame: screen)
         let r = t.blocks.map(\.quad.bounds)
         #expect(t.blocks.count == 2 && r[0].intersection(r[1]).isNull)
+    }
+    @Test func fragmentsDoNotReplaceUnchangedBlock() {
+        let t = Tracker(), whole = Paragraph(lines: [line("CIRCULATORY", 100, 100, 135), line("SYSTEM", 154, 130, 81)])
+        t.ingest([whole], capturedAt: 0, frame: screen)
+        t.ingest([Paragraph(lines: [whole.lines[0]]), Paragraph(lines: [whole.lines[1]])], capturedAt: 0.3, frame: screen, unchanged: [0])
+        t.ingest([], capturedAt: 0.6, frame: screen, unchanged: [0])
+        #expect(t.blocks.map(\.text) == ["CIRCULATORY SYSTEM"])
     }
     @Test func reanchoringBumpsEpoch() {
         let t = Tracker()

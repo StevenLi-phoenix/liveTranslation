@@ -108,7 +108,14 @@ public final class Tracker {
         return 0.35 * i + 0.20 * center + 0.10 * size + 0.25 * text + 0.05
     }
 
-    public func ingest(_ paragraphs: [Paragraph], capturedAt t0: Double, frame: CGSize) {
+    /// unchanged：所在区域像素自上次确认后没变的段落。
+    public func ingest(_ input: [Paragraph], capturedAt t0: Double, frame: CGSize, unchanged: Set<Int> = []) {
+        // 画面没变时，已有的完整段落不会被它自己的碎片顶掉（两次识别的分行常常不同）
+        let kept = blocks.filter { unchanged.contains($0.id) }.map { (rect: $0.transform(at: t0).apply(Quad($0.paragraph.rect)).bounds, text: String(TextTools.normalize($0.text))) }
+        let paragraphs = input.filter { p in
+            let t = String(TextTools.normalize(p.text))
+            return !kept.contains { k in k.text.count > t.count && k.rect.insetBy(dx: -p.lineHeight / 2, dy: -p.lineHeight / 2).contains(p.bounds.mid) && k.text.contains(t) }
+        }
         let diagonal = hypot(frame.width, frame.height)
         var pairs: [(Double, Int, Int)] = []
         let predicted = blocks.map { $0.transform(at: t0).apply(Quad($0.paragraph.rect)).bounds }
@@ -121,7 +128,11 @@ public final class Tracker {
             usedP.insert(i); usedB.insert(j)
             confirm(blocks[j], paragraphs[i], predicted[j], t0, frame)
         }
-        for (j, b) in blocks.enumerated() where !usedB.contains(j) { b.ocrMisses += 1; b.stable = true }
+        for (j, b) in blocks.enumerated() where !usedB.contains(j) {
+            // 像素没变就还在原处，这一次没认出来不算消失
+            if !unchanged.contains(b.id) { b.ocrMisses += 1 }
+            b.stable = true
+        }
         // 旧段落没再出现，而原地已经是新认出的文字：立刻让位，否则两份译文叠在一起
         let fresh = paragraphs.map(\.bounds)
         let replaced = Set(blocks.indices.filter { j in

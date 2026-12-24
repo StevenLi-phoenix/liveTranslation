@@ -59,6 +59,26 @@ enum Painter {
         }
     }
 
+    /// 横向 a...b 之间最宽的一段空白（整列都接近底色）。
+    static func blank(from a: CGFloat, to b: CGFloat, y: CGRect, background: SIMD3<Float>, in f: Frame) -> ClosedRange<CGFloat>? {
+        let x0 = max(0, Int(a)), x1 = min(f.width - 1, Int(b))
+        guard x1 > x0 else { return nil }
+        return f.withPixels { px, stride in
+            var best = 0..<0, start = x0
+            func close(_ end: Int) { if end - start > best.count { best = start..<end } }
+            for x in x0...x1 {
+                let busy = (0..<12).contains { j in
+                    let v = min(max(Int(y.minY + y.height * (CGFloat(j) + 0.5) / 12), 0), f.height - 1), q = px + v * stride + x * 4
+                    let d = SIMD3(Float(q[2]), Float(q[1]), Float(q[0])) - background
+                    return (d * d).sum() > 45 * 45
+                }
+                if busy { close(x); start = x + 1 }
+            }
+            close(x1 + 1)
+            return best.isEmpty ? nil : CGFloat(best.lowerBound)...CGFloat(best.upperBound)
+        }
+    }
+
     static func box(_ p: Paragraph) -> CGRect { p.rect.insetBy(dx: -p.lineHeight * 0.18, dy: -p.pad) }
 
     /// 画成一张透明图，尺寸 = box(p) × scale。
@@ -87,6 +107,16 @@ enum Painter {
         // 中文字体行框上下各有约 0.2 字高的空白，允许这部分伸出框外
         var size = lh * 0.88, fit = setter(size)
         while size > 6, fit.1.height - size * 0.42 > area.height || fit.1.width > area.width + 1 { size *= 0.94; fit = setter(size) }
+        // 末行只剩一两个字很难看：缩一点点能少一行就缩
+        func rows(_ f: CTFramesetter) -> [Int] {
+            let fr = CTFramesetterCreateFrame(f, CFRange(), CGPath(rect: CGRect(x: 0, y: 0, width: area.width, height: 1e5), transform: nil), nil)
+            return (CTFrameGetLines(fr) as! [CTLine]).map { CTLineGetStringRange($0).length }
+        }
+        let first = rows(fit.0)
+        if first.count > 1, first.last! <= 2 {
+            var s = size
+            while s > size * 0.72 { s *= 0.96; let t = setter(s); if rows(t.0).count < first.count { size = s; fit = t; break } }
+        }
         let used = fit.1.height + 2
         let path = CGPath(rect: CGRect(x: area.minX, y: (CGFloat(h) - used) / 2, width: area.width, height: used), transform: nil)
         CTFrameDraw(CTFramesetterCreateFrame(fit.0, CFRange(), path, nil), g)

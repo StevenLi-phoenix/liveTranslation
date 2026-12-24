@@ -5,13 +5,13 @@ import CoreGraphics
 
 public enum Prompt {
     /// 规则改动时 +1，旧缓存自动失效。
-    public static let version = 3
+    public static let version = 4
 
     public static func system(target: String, app: String, glossary: [String: String]) -> String {
         let name = Locale(identifier: "zh-Hans").localizedString(forIdentifier: target) ?? target
         var s = """
         你是游戏与软件的本地化译者，把屏幕上识别出的文字译成\(name)。
-        - 输入是 JSON：context 是同一画面里刚出现过的文字，只用来理解语境；items 是要翻译的内容。
+        - 输入是 JSON：context 是同一画面里刚出现过的文字，只用来理解语境，“原文 => 译文”是已经定下的译法，同一个词必须沿用；items 是要翻译的内容。
         - 文字来自 OCR，可能有错字、漏字，按语境还原后再译。
         - 对白要像真人说话；按钮、菜单、状态要短，用该类软件的通行叫法。
         - 凡是给人读的自然语言都要译，包括日志、报错、状态栏、提示语（如 “No such file or directory”“Baked for 1m 3s”“bypass permissions on”）。

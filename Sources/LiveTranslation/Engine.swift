@@ -18,7 +18,7 @@ final class Engine: @unchecked Sendable {
     var onChange: (() -> Void)?
     private let lock = NSRecursiveLock(), reader = Reader(), offline = OfflineTranslator()
     static let cache = TranslationCache(url: Paths.support.appending(path: "cache.jsonl"))
-    private var context: [String] = [], lastRead: [UInt8] = [], lastReadAt = -10.0, lost = false, previous: Frame?
+    private var context: [(text: String, done: String?)] = [], lastRead: [UInt8] = [], lastReadAt = -10.0, lost = false, zoomNext = false, settled = true, previous: Frame?
 
     init(spotter: Spotter?) { self.spotter = spotter }
     private func look(_ b: Block) -> Look { if let l = b.userInfo as? Look { return l }; let l = Look(); b.userInfo = l; return l }
@@ -55,7 +55,8 @@ final class Engine: @unchecked Sendable {
     func shouldRead(_ f: Frame) -> Bool {
         lock.withLock {
             guard f.time - lastReadAt >= 0.25 else { return false }
-            if lost || lastRead.isEmpty || f.time - lastReadAt > 3 { return true }
+            // 小字画面静止时再用另一种尺寸补认一遍
+            if lost || lastRead.isEmpty || !settled || f.time - lastReadAt > 3 { return true }
             let p = global(f)
             return p.count != lastRead.count || zip(p, lastRead).lazy.filter { abs(Int($0) - Int($1)) > 24 }.prefix(3).count == 3
         }
@@ -64,17 +65,27 @@ final class Engine: @unchecked Sendable {
         (0..<12).flatMap { r in f.fingerprint(CGRect(x: 0, y: Double(r) / 12 * Double(f.height), width: Double(f.width), height: Double(f.height) / 12)) }
     }
     func read(_ f: Frame) async -> [Paragraph] {
-        lock.withLock { lastReadAt = f.time; lastRead = global(f); lost = false }
+        let zoomed = lock.withLock { () -> Bool in
+            let g = global(f), same = g == lastRead, z = zoomNext && Reader.wantsZoom(f.size)
+            lastReadAt = f.time; lastRead = g; lost = false
+            settled = !Reader.wantsZoom(f.size) || (same && z)
+            zoomNext.toggle()
+            return z
+        }
         let t = now()
         do {
-            let p = Layout.paragraphs(try await reader.read(f))
+            let p = Layout.paragraphs(try await reader.read(f, zoomed: zoomed))
             lock.withLock { stats.ocr += 1; stats.ocrMs = (now() - t) * 1000 }
             return p
         } catch { log.error("OCR 失败：\(error.localizedDescription, privacy: .public)"); return [] }
     }
     func ingest(_ p: [Paragraph], from f: Frame) {
         lock.withLock {
-            tracker.ingest(p, capturedAt: f.time, frame: f.size)
+            let unchanged = Set(tracker.blocks.filter { b in
+                let l = look(b)
+                return b.visible && !l.print.isEmpty && difference(f.fingerprint(b.pose(at: f.time).apply(Quad(b.paragraph.rect)).bounds), l.print) < 2
+            }.map(\.id))
+            tracker.ingest(p, capturedAt: f.time, frame: f.size, unchanged: unchanged)
             for b in tracker.blocks {
                 let l = look(b)
                 if l.revision != b.revision || l.palette == nil { l.palette = Painter.palette(b.paragraph, in: f); l.revision = b.revision; l.print = [] }
@@ -171,13 +182,17 @@ final class Engine: @unchecked Sendable {
     func translatePending() async {
         let (jobs, opt, ctx) = lock.withLock { () -> ([(id: Int, rev: Int, text: String)], Options, [String]) in
             let p = tracker.takePending(target: options.target).map { (id: $0.block.id, rev: $0.revision, text: $0.text) }
-            let c = Array(context.suffix(12))
-            context = Array((context + p.map(\.text)).suffix(40))
-            return (p, options, c)
+            // 已有译文的带上译文，前后两批的译名才会一致
+            let c = context.suffix(16).map { c in c.done.map { "\(c.text) => \($0)" } ?? c.text }
+            context = Array((context + p.map { ($0.text, nil) }).suffix(60))
+            return (p, options, Array(c))
         }
         guard !jobs.isEmpty else { return }
         let fine = "\(opt.llm.model)|\(opt.app)"
-        func apply(_ j: (id: Int, rev: Int, text: String), _ s: String, _ refined: Bool) { lock.withLock { tracker.apply(s, to: j.id, revision: j.rev, refined: refined) } }
+        func apply(_ j: (id: Int, rev: Int, text: String), _ s: String, _ refined: Bool) { lock.withLock {
+            tracker.apply(s, to: j.id, revision: j.rev, refined: refined)
+            if refined, let i = context.lastIndex(where: { $0.text == j.text }) { context[i].done = s }
+        } }
         var rest: [(id: Int, rev: Int, text: String)] = []
         for j in jobs {
             if let g = opt.glossary[j.text] { apply(j, g, true) }
@@ -216,5 +231,5 @@ final class Engine: @unchecked Sendable {
             }
         }
     }
-    func reset() { lock.withLock { tracker.reset(); context = []; lastRead = []; lastReadAt = -10; previous = nil } }
+    func reset() { lock.withLock { tracker.reset(); context = []; lastRead = []; lastReadAt = -10; previous = nil; zoomNext = false; settled = true } }
 }

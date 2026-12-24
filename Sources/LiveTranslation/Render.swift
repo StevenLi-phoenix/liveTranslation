@@ -19,8 +19,9 @@ enum Render {
         g.setFillColor(CGColor(gray: 0, alpha: 1)); g.fill(CGRect(x: 0, y: 0, width: W, height: H))
         g.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H))
         CVPixelBufferUnlockBaseAddress(pb, [])
-        let f = Frame(buffer: pb, time: 0), p = await engine.read(f)
-        engine.ingest(p, from: f)
+        let f = Frame(buffer: pb, time: 0)
+        for _ in 0..<(Reader.wantsZoom(f.size) ? 2 : 1) { engine.ingest(await engine.read(f), from: f); engine.spot(f) }
+        let p = engine.tracker.blocks
         await engine.translatePending()
         let stickers = engine.stickers(scale: 1, at: 0)
         g.translateBy(x: 0, y: CGFloat(H)); g.scaleBy(x: 1, y: -1)

@@ -13,7 +13,7 @@ public struct OCRLine: Equatable, Sendable {
     public var marked = false
     /// 字色（RGB 0...255）。不同颜色的字几乎不会是同一句话。
     public var tint: SIMD3<Float>?
-    public init(_ text: String, _ rect: CGRect, _ confidence: Float = 1, angle: CGFloat = 0) { (self.text, self.rect, self.confidence, self.angle) = (text, rect, confidence, abs(angle) < 0.03 ? 0 : angle) }
+    public init(_ text: String, _ rect: CGRect, _ confidence: Float = 1, angle: CGFloat = 0) { (self.text, self.rect, self.confidence, self.angle) = (text, rect, confidence, abs(angle) < 0.03 || abs(sin(angle)) * rect.width < 0.35 * rect.height ? 0 : angle) }  // 短词的角度多是噪声
 }
 
 /// 一段完整的话。翻译以段为单位，换行不会把句子切碎。
@@ -124,7 +124,7 @@ public enum Layout {
     }
 
     /// 剥掉行首的图标和列表符号：它们不需要翻译，盖掉反而丢了原来的样子。
-    static func stripMarker(_ l: OCRLine) -> OCRLine {
+    public static func stripMarker(_ l: OCRLine) -> OCRLine {
         let t = l.text, icons = "•·●○◐◑◉◦▪▶►▸✳✻✽＊*※☆★"
         var n = t.prefix { icons.contains($0) || $0.isWhitespace }.count
         if n == 0, let f = t.first, "-–—>+".contains(f), t.dropFirst().first == " " { n = 2 }
@@ -150,7 +150,35 @@ public enum Layout {
         for (i, l) in lines.enumerated() {
             if let k = out.lastIndex(where: { continues($0, l, edge: edges[column[i]]) }) { out[k].lines.append(l) } else { out.append(Paragraph(lines: [l])) }
         }
-        for i in out.indices { out[i].alignment = alignment(out[i], among: out); out[i].pad = pad(out[i], among: out) }
+        for i in out.indices { out[i].alignment = alignment(out[i], among: out) }
+        out = joinTitles(out)
+        for i in out.indices { out[i].pad = pad(out[i], among: out) }
+        return out
+    }
+
+    /// 右对齐的一列里，同色同高、紧挨着的单词标题（NERVOUS / SYSTEM）是一个词组折成两行。
+    /// 左对齐的不动：那多半是菜单。
+    static func joinTitles(_ input: [Paragraph]) -> [Paragraph] {
+        var out = input, i = 0
+        while i < out.count {
+            let a = out[i], ra = a.rect
+            let next = out.indices.first { j in
+                guard j != i, a.lines.count == 1, out[j].lines.count == 1 else { return false }
+                let b = out[j], rb = b.rect, h = max(ra.height, rb.height), gap = (rb.minY - ra.maxY) / h
+                let flush = abs(ra.maxX - rb.maxX) < 0.25 * h && abs(ra.minX - rb.minX) > 0.2 * h
+                guard flush || b.alignment == .trailing || a.alignment == .trailing else { return false }
+                guard gap > -0.3, gap < 0.75, min(ra.height, rb.height) / h > 0.65, abs(ra.maxX - rb.maxX) < 0.7 * h else { return false }
+                guard !a.text.contains(" "), !b.text.contains(" "), a.text.filter(\.isLetter).count >= 3, b.text.filter(\.isLetter).count >= 3 else { return false }
+                if let x = a.lines[0].tint, let y = b.lines[0].tint { let d = x - y; if (d * d).sum() > 95 * 95 { return false } }
+                return true
+            }
+            if let j = next {
+                out[i].lines += out[j].lines; out[i].alignment = .trailing
+                out.remove(at: j)
+                if j < i { i -= 1 }
+            }
+            i += 1
+        }
         return out
     }
 
@@ -167,7 +195,7 @@ public enum Layout {
         guard rects.count > 1 else { return .leading }
         func off(_ f: (CGRect) -> CGFloat) -> CGFloat { rects.dropFirst().map { abs(f($0) - f(rects[0])) }.min()! }
         let l = off(\.minX), c = off(\.midX), t = off(\.maxX), best = min(l, c, t)
-        guard best < 0.5 * h, l > best + 0.3 * h else { return .leading }
+        guard best < 0.7 * h, l > best + 0.4 * h else { return .leading }
         return t <= c ? .trailing : .center
     }
     static func pad(_ p: Paragraph, among all: [Paragraph]) -> CGFloat {
