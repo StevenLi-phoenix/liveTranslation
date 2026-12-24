@@ -187,7 +187,7 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         #expect(t.blocks[0].translation == "初稿 121")
         t.apply("剩余金币 120 枚", to: p.block.id, revision: p.revision, refined: true)  // 精修回来时数字已经变了
         #expect(t.blocks[0].translation == "剩余金币 121 枚")
-        for (i, (seen, shown)) in [("12I", "121"), ("950", "950"), ("1,000", "1,000")].enumerated() {
+        for (i, (seen, shown)) in [("12I", "121"), ("950", "950"), ("1,000", "1,000"), ("7", "7"), ("1500", "1500")].enumerated() {
             feed(seen, 0.6 + Double(i))
             #expect(t.blocks[0].translation == "剩余金币 \(shown) 枚")
             #expect(t.takePending(target: "zh-Hans").isEmpty)

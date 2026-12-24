@@ -153,9 +153,9 @@ public final class Tracker {
         // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
         let n0 = TextTools.normalize(old), n1 = TextTools.normalize(new)
         let grew = n1.count > n0.count + 1 || (n1.count > n0.count && n1.starts(with: n0))
-        let changed = sim < 0.85 || grew
         // 金币、倒计时：长句里只变几位数字也在 0.85 以内。直接把新数字填进译文，不为它再请求一次
-        let ticked = changed ? nil : b.translation.flatMap { TextTools.renumber(old, $0, new) }
+        let ticked = b.translation.flatMap { TextTools.renumber(old, $0, new) }
+        let changed = ticked == nil && (sim < 0.85 || grew)
         let r = p.bounds, h = p.lineHeight
         // QTS 盯得住就以它为准：OCR 框会抖、被屏幕边缘切掉一截时还会变窄，跟着它重排会让译文跳动
         let clipped = r.minX < h || r.minY < h || r.maxX > frame.width - h || r.maxY > frame.height - h

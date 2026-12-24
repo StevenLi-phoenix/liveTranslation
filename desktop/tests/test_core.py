@@ -80,7 +80,7 @@ def test_changed_number_updates_translation_in_place():
     (id, revision, _), = t.take_pending("zh-Hans")
     feed(t, line("Gold remaining: 121 coins", 100, 100, 260), at=0.3)
     t.apply("剩余金币 120 枚", id, revision)
-    for i, (seen, shown) in enumerate([("121", "121"), ("12I", "121"), ("950", "950"), ("1,000", "1,000")]):
+    for i, (seen, shown) in enumerate([("121", "121"), ("12I", "121"), ("950", "950"), ("1,000", "1,000"), ("7", "7"), ("1500", "1500")]):
         feed(t, line(f"Gold remaining: {seen} coins", 100, 100, 260), at=0.6 + i)
         assert t.blocks[0].translation == f"剩余金币 {shown} 枚" and not t.take_pending("zh-Hans")
 
