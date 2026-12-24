@@ -2,6 +2,11 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [Unreleased]
+
+### Fixed
+- Windows / Linux：翻译途中换窗口或改目标语言，迟到的译文会贴到新窗口的文字上，或以错误的语言存进缓存。
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
