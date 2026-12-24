@@ -1,0 +1,102 @@
+"""整条链路（真模型、假翻译）：测试画面 → OCR → 拼句 → 跟踪 → 译文位置。需要 models/。"""
+import os
+import time
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from livetranslation import paths
+
+if not (paths.models() / "spotter.onnx").exists():
+    pytest.skip("缺少模型，先跑 scripts/fetch_models.py", allow_module_level=True)
+
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+
+from livetranslation import testsource
+from livetranslation.engine import Engine
+from livetranslation.imaging import Frame
+from livetranslation.reader import Reader
+from livetranslation.spotter import Spotter
+from livetranslation.translator import Cache, Fake
+
+
+class Clock:
+    t = 0.0
+
+
+@pytest.fixture(scope="module")
+def scene():
+    app = QApplication.instance() or QApplication([])
+    w = testsource.Source()
+    w.timer.stop()
+    clock = Clock()
+
+    class T:
+        perf_counter = staticmethod(lambda: clock.t)
+
+    testsource.time = T
+    w.t0 = 0.0
+
+    def frame(t: float) -> Frame:
+        clock.t = t
+        q = w.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
+        a = np.frombuffer(q.constBits(), np.uint8).reshape(q.height(), q.bytesPerLine())[:, : q.width() * 4].reshape(q.height(), q.width(), 4).copy()
+        return Frame(a, t)
+
+    yield frame
+    testsource.time = time
+    del app
+
+
+@pytest.fixture(scope="module")
+def parts():
+    return Reader(), Spotter(paths.models())
+
+
+def test_translates_and_follows(scene, parts):
+    e = Engine(*parts, Fake(testsource.TABLE, 0), Cache(None))
+    f = scene(0.0)
+    e.flow(f)
+    e.ingest(e.read(f), f)
+    e.translate_pending()
+    got = {b.translation for b in e.tracker.blocks if b.translation}
+    assert len(got) >= len(testsource.TABLE) - 1, [b.text for b in e.tracker.blocks]
+    guard = next(b for b in e.tracker.blocks if b.text.startswith("Halt"))
+    c0, d0 = guard.paragraph.rect.mid, testsource.dialogs(0.0)[0]
+    worst = 0.0
+    for i in range(1, 46):
+        t = i / 30
+        f = scene(t)
+        e.flow(f)
+        if i % 3 == 0:
+            e.spot(f)
+        d = testsource.dialogs(t)[0]
+        c = guard.pose(t).pt(c0)
+        worst = max(worst, abs(c[0] - c0[0] - (d[3] - d0[3])), abs(c[1] - c0[1] - (d[4] - d0[4])))
+    assert guard.visible and worst < 3, worst
+    assert e.is_moving(t)
+
+
+def test_text_that_disappears_is_removed(scene, parts):
+    e = Engine(*parts, Fake(testsource.TABLE, 0), Cache(None))
+    f = scene(0.0)
+    e.flow(f)
+    e.ingest(e.read(f), f)
+    e.translate_pending()
+    blank = f.image.copy()
+    blank[:] = (46, 51, 41, 255)
+    for i in range(1, 12):
+        g = Frame(blank, i * 0.05)
+        e.flow(g)
+        e.spot(g)
+    assert not e.stickers(0.6)
+
+
+def test_wrong_model_output_is_harmless():
+    from livetranslation.core import prompt
+
+    assert prompt.parse("```json\n{\"1\": \"设置\", \"2\": 5}\n```", ["Settings", "Back"]) == ["设置", None]
+    assert prompt.parse("not json", ["a"]) == [None]
+    assert prompt.parse('{"1": "' + "长" * 500 + '"}', ["Hi"]) == [None]

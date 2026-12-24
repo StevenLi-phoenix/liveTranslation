@@ -1,67 +1,82 @@
-<p align="center"><img src="docs/before-after.jpg" width="800" alt="左：原画面；右：译文贴在原位，跟着对话框移动、跟着标题旋转"></p>
+<p align="center"><img src="docs/hero.jpg" width="800" alt="左：英文游戏的操作说明；右：同一画面，文字换成中文，手柄按键图标原样保留"></p>
 
 # 实时翻译
 
-macOS 菜单栏工具。把当前窗口里的外文换成译文，贴在原来的位置，用原来的配色。游戏、软件、视频、图片里的字都行，不注入进程、不改文件。
+玩没有中文的游戏、用没有中文的软件时，按一个键，屏幕上的外文就换成中文，贴在原来的位置、沿用原来的颜色。不用等汉化补丁，不注入进程，不改任何文件。
 
-| 按键 | 作用 |
-|---|---|
-| ⇧⌥T | 翻译当前 app / 关闭 |
-| 按住 ⌥` | 看原文 |
+*Live translation overlay for games and apps on Windows, Linux and macOS. It reads the screen, translates whole sentences, and paints the result back in place — even while the text moves. Targets: Chinese (Simplified/Traditional), English, Japanese, Korean.*
+
+## 下载
+
+到 [Releases](../../releases/latest) 下载，解压就能用。
+
+| 系统 | 文件 | 说明 |
+|---|---|---|
+| Windows 10 / 11 | `LiveTranslation-windows-x64.zip` | 运行 `LiveTranslation.exe`。没有买代码签名证书，SmartScreen 会拦一次，点“更多信息 → 仍要运行” |
+| Linux x64 | `LiveTranslation-linux-x64.tar.gz` | 直接运行，或用 `install.sh` 加进应用菜单 |
+| macOS 26，Apple 芯片 | `LiveTranslation-macos-arm64.zip` | 首次要在“隐私与安全性 → 屏幕录制”里允许 |
+
+| | Windows / Linux | macOS |
+|---|---|---|
+| 翻译当前窗口 / 关闭 | Alt+Shift+T | ⇧⌥T |
+| 按住看原文 | Alt+Q | ⌥` |
+
+**翻译服务**：Windows / Linux 版要在设置里填一个 OpenAI 兼容接口，云端的，或本机 [Ollama](https://ollama.com)（有一键按钮，不联网、不要钱）。macOS 版自带系统离线翻译，接口可选，填了译文更好。
+
+屏幕上的文字只会发给你填的那个接口，而且只有开启时锁定的那个窗口，切到别的窗口不会跟过去。API Key 存在系统密钥库里。
 
 ## 和常见的 OCR 翻译工具有什么不同
 
-- **译文跟着字走，不抖**：对话框移动、标题缩放旋转，译文同步变换。M4 Pro 实机录屏测得文字移动时上屏 53 fps（同一窗口不开翻译 57 fps），译文相对对话框的帧间抖动中位 0.2 px、最大 0.6 px。
-- **按句子翻译**：折行的字幕先拼成整句，竖排菜单保持独立。逐字打出的对白等停稳再翻。
-- **不添乱**：代码、命令、路径和已经是中文的内容原样保留，只替换真正需要翻译的文字。
-- **先快后好**：系统离线翻译先出初稿；填了接口的话，大模型带着同屏上下文精修后替换。同一句第二次出现直接用缓存。
-- **静止画面几乎不耗电**：文字所在区域的像素没变就不推理。
+- **译文跟着字走，不抖**：对话框移动、标题缩放旋转，译文同步变换。
+- **按句子翻译**：折行的字幕先拼成整句，竖排菜单保持独立，逐字打出的对白等停稳再翻。同屏文字一起作为语境，人名前后一致。
+- **不添乱**：代码、路径、已经是中文的内容、手柄按键图标都原样保留。
+- **省**：同一句第二次出现直接用缓存；画面没变就不识别、不推理。
+
+## 已知限制
+
+- 独占全屏的游戏盖不上去，请改成“无边框窗口”。
+- Linux 的 Wayland 桌面只支持经 XWayland 运行的程序，Steam / Proton 游戏大多属于这类；原生 Wayland 窗口不允许别的程序抓取和覆盖。
+- 艺术字和太小的字可能认错；角色名偶尔会被当成普通单词翻掉，可以在“固定译法”里指定。
+- 文字移动时画面延后约 0.05 秒，换来译文和画面同步。动作游戏可以关掉“移动文字防抖”。
+- 有反作弊的联机游戏：本工具只读屏幕、另开一个透明窗口，不碰游戏进程，但各家规则不同，请自行判断。
 
 ## 工作原理
 
 ```
-抓窗口 60 fps ─┬─ 每帧 ───────→ 像素配准（约 1 ms）──→ 位置 ─┐
-               ├─ 图块流 ─────→ QTS（约 10 ms 一块）─→ 纠偏 ─┼─→ 与同一帧画面一起上屏
-               └─ 画面变了 ──→ Vision OCR（约 100 ms）→ 拼句 ─→ 离线初稿 ─→ LLM 精修
+抓窗口 60 fps ─┬─ 每帧 ───────→ 像素配准 ───────→ 位置 ─┐
+               ├─ 小图块连续推理 → QTS 按字符串找回文字 ─→ 纠偏 ─┼→ 和同一帧画面一起上屏
+               └─ 画面变了 ───→ OCR → 拼句 → 翻译 ─────────┘
 ```
 
-逐帧定位用 QTS（`qts-query-text-spotting`）。上游把词表编译进模型，换词要重新转换；`tools/export_qts.py` 把与词有关的量全部改成输入，一张图随时换词，与原模型的数值差 2e-6。
+QTS 是一个 560 万参数的文字定位模型：给它一串字，它在画面里找出这串字现在的四个角。`tools/` 里的导出脚本把查询词改成模型输入，随时换词，不用重新转换。
 
-## 构建
+| | macOS | Windows / Linux |
+|---|---|---|
+| 代码 | `Sources/`，Swift | `desktop/`，Python + Qt |
+| 抓窗口 | ScreenCaptureKit | Windows Graphics Capture / XComposite |
+| OCR | 系统 Vision | PP-OCRv6（随包自带，离线） |
+| QTS | Core ML，神经引擎 | ONNX，启动时在 DirectML 和 CPU 里选快的 |
 
-需要 macOS 26、Apple 芯片、Xcode、uv。
+拼句、跟踪这些规则两边各有一份实现，共用 `fixtures/core_cases.json` 里的用例，改一边必须两边都过。
+
+## 从源码构建
 
 ```bash
-scripts/setup_models.sh   # 一次性，生成 Models/
-scripts/build_app.sh      # 输出 dist/LiveTranslation.app
+python3 scripts/fetch_models.py          # 下载模型，按当前系统自动选
+
+# macOS：需要 Xcode 26
+swift test && scripts/build_app.sh       # 输出 dist/LiveTranslation.app
+
+# Windows / Linux：需要 uv
+cd desktop && uv sync
+uv run pytest
+uv run livetranslation                   # 直接运行
+uv run livetranslation --selftest out    # 开测试窗口走完整条链路，截图和数据写进 out/
+uv run pyinstaller packaging/livetranslation.spec
 ```
 
-首次开启要在“系统设置 → 隐私与安全性 → 屏幕录制”里允许。离线语言包在“系统设置 → 通用 → 语言与地区 → 翻译语言”下载。
+macOS 版的离线渲染、实机录屏和抖动测量见 [docs/development.md](docs/development.md)。
 
-大模型精修（可选，任意 OpenAI 兼容接口）在设置里填；开启时锁定当前 app，只有它的文字会发给该接口；切到别的 app 不会跟过去。也可以从环境变量存进钥匙串：
+## 许可与致谢
 
-```bash
-dist/LiveTranslation.app/Contents/MacOS/LiveTranslation --store-key MY_KEY --llm-base https://…/v1 --llm-model 模型名
-```
-
-## 开发
-
-```bash
-swift test
-.build/release/LiveTranslation --render in.png --out out.png                                     # 单张图片
-.build/release/LiveTranslation --render in.mp4 --out out.mp4 --duration 10 --dump dump.json   # 离线跑整条链路，不需要屏幕录制权限
-tools/make_testclip.py clip.mp4 && tools/score_testclip.py clip.mp4.json dump.json            # 压力测试与误差
-swiftc -O -o /tmp/ltsource tools/testsource.swift && tools/live_record.sh /tmp/ltsource rec.mov  # 实机录屏
-# 只收目标窗口与译文两者的画面，不抢焦点：open -n -g dist/LiveTranslation.app --args --start-pid <pid> --app-name 游戏名 --record out.mov --seconds 20
-tools/count_frames.py rec.mov; tools/measure_jitter.py rec.mov sheet.jpg 60                     # 真实帧率与抖动
-log stream --predicate 'subsystem == "local.livetranslation"'
-```
-
-`Sources/LiveCore` 只依赖 Foundation；移植到其他平台时替换 `Sources/LiveTranslation` 里的抓屏、OCR、浮层。
-
-## 已知限制
-
-- 少于 4 个字母（中日韩 3 个字）的短词没有 QTS 纠偏，只靠像素配准和 OCR。
-- 文字移动时画面延后约 0.05 秒，换来译文和画面同步；动作游戏可在设置里关掉“移动文字防抖”。
-- 在一台机器上第一次运行（或系统更新后），系统要花约 30 秒编译识别模型，窗口顶部有进度条；之后启动不到 1 秒。`build_app.sh` 会提前做掉这一步。
-- 艺术字和低于 9 px 的小字取决于系统 OCR 能否认出。
+代码 [MIT](LICENSE)，第三方组件见 [THIRD_PARTY.md](THIRD_PARTY.md)。头图画面来自 StarkadAL 的 [REPLACED 试玩实况](https://www.youtube.com/watch?v=XBpVf3HZ2Kg)（CC BY，叠加了译文），游戏版权归其开发商与发行商。程序由 Claude Opus 5.6（Anthropic）编写；QTS 由 Claude Fable 5.2 和 Gemini 设计训练。

@@ -1,0 +1,47 @@
+[project]
+name = "livetranslation"
+version = "0.2.0"
+description = "Live on-screen translation overlay for Windows and Linux"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+  "PySide6-Essentials>=6.8",
+  "httpx>=0.27",
+  "keyring>=25",
+  "numpy>=2",
+  "opencv-python-headless>=4.10",
+  "platformdirs>=4",
+  "rapidocr>=3.8",
+  "onnxruntime>=1.20; sys_platform != 'win32'",
+  "onnxruntime-directml>=1.20; sys_platform == 'win32'",
+  "windows-capture>=2.0; sys_platform == 'win32'",
+  "python-xlib>=0.33; sys_platform == 'linux'",
+]
+
+[project.scripts]
+livetranslation = "livetranslation.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "pyinstaller>=6.11"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/livetranslation"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 200
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "BLE", "S"]
+ignore = ["E741", "E702", "B905", "S101", "S603", "S607", "UP047"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]

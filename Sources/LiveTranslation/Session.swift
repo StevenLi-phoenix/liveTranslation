@@ -18,7 +18,7 @@ import LiveCore
     private let spotWork = DispatchQueue(label: "spot", qos: .userInteractive)
     private let gate = NSLock()
     nonisolated(unsafe) private var toSpot: Frame?, spotting = false
-    nonisolated(unsafe) private var latest: Frame?, queue: [Frame] = [], busy = false, reading = false, generation = 0
+    nonisolated(unsafe) private var latest: Frame?, last: Frame?, queue: [Frame] = [], busy = false, reading = false, generation = 0
     var onError: ((String) -> Void)?
     var syncEnabled = true
 
@@ -34,7 +34,7 @@ import LiveCore
     func stop() {
         link?.invalidate(); link = nil
         capture?.stop(); capture = nil; target = nil; shown = nil
-        gate.withLock { generation += 1; latest = nil; queue = [] }
+        gate.withLock { generation += 1; latest = nil; last = nil; queue = [] }
         overlay.close(); engine.reset()
     }
 
@@ -48,6 +48,11 @@ import LiveCore
         draw()
         // 同一个 app 换了窗口才换目标；每秒查几次就够
         if target == nil || ticks % 20 == 0, !switching, let f = pinned ? Windows.main(of: pid!) : Windows.front(of: pid), f.id != target?.id { pid = f.pid; attach(f); return }
+        // 画面不变时系统不送帧。识别进行中画面刚好停下，最后一帧就漏读了，这里补上
+        if ticks % 8 == 0 {
+            let (f, g) = gate.withLock { (last, generation) }
+            if let f, now() - f.time > 0.1 { readIfNeeded(Frame(buffer: f.buffer, time: now()), g) }
+        }
         guard ticks % 2 == 0, let t = target else { return }
         guard let n = Windows.find(t.id) else { overlay.close(); return }
         if n.frame.size != t.frame.size { capture?.resize(n.frame.size, scale: scale); engine.reset(); syncUntil = 0; gate.withLock { queue = [] } }
@@ -62,7 +67,7 @@ import LiveCore
         capture?.stop(); overlay.close(); engine.reset()
         engine.options.app = appName ?? t.app
         target = t; shown = nil; syncUntil = 0
-        let c = Capture(), g = gate.withLock { generation += 1; latest = nil; queue = []; return generation }
+        let c = Capture(), g = gate.withLock { generation += 1; latest = nil; last = nil; queue = []; return generation }
         c.onFrame = { [weak self] f in self?.receive(f, g) }
         c.onStop = { [weak self] e in DispatchQueue.main.async { guard let self, self.capture === c else { return }; log.error("抓屏中断：\(e.localizedDescription, privacy: .public)"); self.capture = nil; self.target = nil } }
         capture = c
@@ -78,7 +83,7 @@ import LiveCore
         guard let f = pool.copy(raw) else { return }
         let go = gate.withLock { () -> Bool in
             guard g == generation else { return false }
-            latest = f
+            latest = f; last = f
             if busy { return false }
             busy = true
             return true
