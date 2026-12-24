@@ -195,7 +195,9 @@ class Session(QObject):
         if run._latest is None:
             return
         t, size = now(), run._latest.size
-        if self.sync and self.engine.is_moving(t):
+        # 按最后处理完的那一帧判断动没动。用当前时刻会在机器忙不过来时误判成静止，把旧位置的译文叠到还在动的窗口上
+        done = run.queue[-1].time if run.queue else t
+        if self.sync and self.engine.is_moving(done):
             self._sync_until = t + LINGER
         if t >= self._sync_until:
             self._shown = None

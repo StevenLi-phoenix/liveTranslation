@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .core.geometry import Point, Rect
+from .core.geometry import Point, Quad, Rect, Similarity
 from .core.layout import Color, Paragraph
 
 _LUMA = np.array([29, 150, 77], np.int32)
@@ -77,6 +77,45 @@ def register(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Point | 
 
         return (gx - reach + k * (i + sub(float(cost[j, i - 1]), float(cost[j, i + 1]))), gy - reach + k * (j + sub(float(cost[j - 1, i]), float(cost[j + 1, i]))))
     return None
+
+
+class Look:
+    """一段文字在识别那一刻的样子。拿它和当前画面比，就知道译文底下是不是真有这段字。"""
+
+    MATCH = 0.5
+
+    def __init__(self, green: np.ndarray, r: Rect, pose: Similarity) -> None:
+        self.rect = r
+        self.scale = min(1.0, 260 / max(r.w, 1), 90 / max(r.h, 1))
+        self.size = max(8, int(r.w * self.scale)), max(6, int(r.h * self.scale))
+        self.patch = self._cut(green, pose)
+
+    def _cut(self, green: np.ndarray, m: Similarity) -> np.ndarray:
+        k, r = 1 / self.scale, self.rect
+        x, y = m.pt((r.x, r.y))
+        t = np.array([[m.a * k, -m.b * k, x], [m.b * k, m.a * k, y]], np.float32)
+        return cv2.warpAffine(green, t, self.size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+
+    def at(self, green: np.ndarray, m: Similarity) -> bool:
+        return bool(cv2.matchTemplate(self._cut(green, m), self.patch, cv2.TM_CCOEFF_NORMED)[0, 0] >= self.MATCH)
+
+    def find(self, green: np.ndarray, m: Similarity, reach: int = 170) -> Point | None:
+        """在附近重新找。返回还差多少位移；倾斜的文字不找，交给 QTS。"""
+        if abs(m.angle) > 0.06:
+            return None
+        b = m.quad(Quad.of(self.rect)).bounds
+        k = min(1.0, 16 * self.scale / max(6.0, min(self.size[1], 16)) * m.scale, 0.5 if b.h > 24 else 1.0)
+        h, w = green.shape
+        x0, y0, x1, y1 = max(0, int(b.x) - reach), max(0, int(b.y) - reach), min(w, int(b.x1) + reach), min(h, int(b.y1) + reach)
+        size = max(8, round(b.w * k)), max(5, round(b.h * k))
+        if x1 - x0 <= b.w + 2 or y1 - y0 <= b.h + 2:
+            return None
+        area = cv2.resize(green[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        patch = cv2.resize(self.patch, size, interpolation=cv2.INTER_AREA)
+        if area.shape[0] < size[1] or area.shape[1] < size[0]:
+            return None
+        _, v, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED))
+        return (x0 + i / k - b.x, y0 + j / k - b.y) if v >= 0.7 else None
 
 
 Step = tuple[Point, tuple[float, float] | None]  # 中心位移，(缩放比, 转角) 或没量

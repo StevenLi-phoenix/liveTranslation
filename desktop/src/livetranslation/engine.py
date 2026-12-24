@@ -15,7 +15,7 @@ from .core import text as T
 from .core.geometry import Quad, Rect, Similarity
 from .core.layout import Paragraph
 from .core.tracker import Block, Tracker
-from .imaging import Frame, Palette, difference, palette, register_turn
+from .imaging import Frame, Look, Palette, difference, palette, register_turn
 from .reader import Reader
 from .spotter import Spotter
 from .translator import Cache
@@ -31,7 +31,7 @@ class Options:
     glossary: dict[str, str] = field(default_factory=dict)
 
 
-class Look:
+class State:
     """每段文字贴着画面的状态。"""
 
     def __init__(self) -> None:
@@ -42,6 +42,10 @@ class Look:
         self.velocity = (0.0, 0.0)  # 每秒像素
         self.ref: tuple[float, np.ndarray] | None = None  # 配不上时留着最后一次成功的画面，下一帧接着和它配
         self.unsure = False
+        self.look: Look | None = None  # 识别那一刻的样子
+        self.look_key: object = None
+        self.off_since: float | None = None  # 从什么时候起，译文底下对不上原文
+        self.sought = -1.0
         self.image_key: object = None
         self.image: object = None
 
@@ -101,9 +105,9 @@ class Engine:
             self.read_done = -10.0
 
     @staticmethod
-    def look(b: Block) -> Look:
+    def look(b: Block) -> State:
         if b.info is None:
-            b.info = Look()
+            b.info = State()
         return b.info
 
     def _wanted(self, b: Block) -> bool:
@@ -201,6 +205,8 @@ class Engine:
             l = self.look(b)
             if l.revision != b.revision or l.palette is None:
                 l.palette, l.revision, l.print = palette(b.paragraph, f), b.revision, np.empty(0, np.int16)
+            if l.look_key != (key := (b.epoch, b.revision)):
+                l.look, l.look_key = Look(f.green, b.paragraph.rect, b.at(f.time)), key
         tail = list(self.trail)
         if self.previous and self.previous.time > tail[-1][0]:
             tail.append((self.previous.time, self.previous.green))
@@ -213,8 +219,10 @@ class Engine:
             l = self.look(b)
             l.velocity, l.unsure = (m.vx, m.vy), True
             l.ref = (m.time, m.ref) if m.ref is not None and m.lost else None
-            if m.lost > LOST:
-                self._drop(b)
+        if self.previous:
+            for b in self.tracker.blocks:
+                if b.visible and self._wanted(b):
+                    self._verify(b, self.previous)
         self.trail, self.trailing = [], False
 
     def calibrate(self, f: Frame) -> None:
@@ -230,6 +238,36 @@ class Engine:
                 for (b, _), s, e in zip(i, res, epochs):
                     if b.epoch == e:
                         self.tracker.calibrate(b, s, f.time)
+
+    def _verify(self, b: Block, f: Frame) -> None:
+        """译文底下必须真有原文：对不上就在附近重新找，找不到就撤下。"""
+        l, t = self.look(b), f.time
+        if l.look is None or l.look.at(f.green, b.transform):
+            l.off_since = None
+            return
+        l.off_since = t if l.off_since is None else l.off_since
+        l.unsure = self.lost = True
+        if not self._seek(b, f) and t - l.off_since > LOST:
+            self._drop(b)
+
+    def _seek(self, b: Block, f: Frame) -> bool:
+        l = self.look(b)
+        if l.look is None or f.time - l.sought < 0.12:
+            return False
+        l.sought = f.time
+        d = l.look.find(f.green, b.transform)
+        if d is None:
+            return False
+        c = b.paragraph.rect.mid
+        p = b.transform.pt(c)
+        m = Similarity.around(b.transform.scale, b.transform.angle, c, (p[0] + d[0], p[1] + d[1]))
+        if not l.look.at(f.green, m):
+            return False
+        # 之前的轨迹是错的，从这里重新开始
+        b.history = [(b.history[0][0], m), (f.time, m)] if b.history[0][0] < f.time else [(f.time, m)]
+        b.transform, b.visible, b.spot_misses = m, True, 0
+        l.off_since, l.ref, l.velocity = None, None, (0.0, 0.0)
+        return True
 
     def _drop(self, b: Block) -> None:
         """跟丢了：宁可先不贴，也不贴错地方。等 QTS 重新找到，或再识别一次。"""
@@ -251,24 +289,31 @@ class Engine:
             if prior is None or prior.size != f.size:
                 return
             for b in self.tracker.blocks:
-                if not b.visible or b.last_observed > prior.time + 1e-6 or not self._wanted(b):
+                if not self._wanted(b):
                     continue
-                l, area = self.look(b), b.quad.bounds
-                if difference(f.fingerprint(area), prior.fingerprint(area)) <= 0.6:
-                    self.tracker.advance(b, (0, 0), f.time)
-                    continue
-                t, ref = l.ref or (prior.time, prior.green)
-                dt = max(f.time - t, 1e-3)
-                step = register_turn(ref, f.green, area, (l.velocity[0] * dt, l.velocity[1] * dt), len(b.paragraph.lines) == 1)
-                if step:
-                    l.ref, l.velocity = None, (step[0][0] / dt, step[0][1] / dt)
-                    self.tracker.advance(b, step[0], f.time, step[1])
-                    continue
-                l.ref, l.unsure = (t, ref), True
-                self.tracker.advance(b, None, f.time)
-                if dt > LOST:
-                    self._drop(b)
+                if not b.visible:
+                    self._seek(b, f)
+                elif b.last_observed <= prior.time + 1e-6:
+                    self._step(b, prior, f)
             self.stats.flow_ms = max(self.stats.flow_ms * 0.95, (time.perf_counter() - t0) * 1000)
+
+    def _step(self, b: Block, prior: Frame, f: Frame) -> None:
+        l, area = self.look(b), b.quad.bounds
+        if l.ref is None and l.off_since is None and difference(f.fingerprint(area), prior.fingerprint(area)) <= 0.6:
+            self.tracker.advance(b, (0, 0), f.time)
+            return
+        t, ref = l.ref or (prior.time, prior.green)
+        dt = max(f.time - t, 1e-3)
+        step = register_turn(ref, f.green, area, (l.velocity[0] * dt, l.velocity[1] * dt), len(b.paragraph.lines) == 1)
+        if step:
+            l.ref, l.velocity = None, (step[0][0] / dt, step[0][1] / dt)
+            self.tracker.advance(b, step[0], f.time, step[1])
+        else:
+            l.ref, l.unsure = (t, ref), True
+            self.tracker.advance(b, None, f.time)
+            if dt > LOST:
+                l.ref = None
+        self._verify(b, f)
 
     def spot(self, f: Frame) -> bool:
         """图块流：每次只看最急需的一小块画面，算完立即纠偏。返回这一帧里是否还有没看完的。"""
@@ -377,6 +422,10 @@ class Engine:
                     break
 
     # ---- 贴
+    @staticmethod
+    def _off(l: State, t: float) -> bool:
+        return l.off_since is not None and t - l.off_since > 0.08
+
     def is_moving(self, t: float) -> bool:
         with self.lock:
             return any(b.visible and b.translation and b.is_moving(t) for b in self.tracker.blocks)
@@ -384,4 +433,4 @@ class Engine:
     def stickers(self, t: float) -> list[Sticker]:
         with self.lock:
             return [Sticker(b, b.translation, l.palette, b.pose(t)) for b in self.tracker.blocks
-                    if b.visible and b.translation and (l := self.look(b)).palette and not T.is_redundant(b.translation, b.text)]
+                    if b.visible and b.translation and (l := self.look(b)).palette and not self._off(l, t) and not T.is_redundant(b.translation, b.text)]
