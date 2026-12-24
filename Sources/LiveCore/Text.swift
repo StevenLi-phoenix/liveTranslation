@@ -47,11 +47,25 @@ public enum TextTools {
         return cyr > latin ? "ru" : "en"
     }
 
-    /// 数字、单字符、已经是目标语言的文字都不翻。
+    /// 命令、代码、路径串。宁可放过也不误伤：要求符号多、密度高，并且带有自然语言里不会出现的符号。
+    public static func looksLikeCode(_ s: String) -> Bool {
+        let ink = s.filter { !$0.isWhitespace }.count
+        let marks = s.filter { "{}()[];=<>|&$`\\/_~\"'“”（）".contains($0) }.count
+        return marks >= 4 && Double(marks) > 0.12 * Double(ink) && s.contains { ";=|&${}~`_<>".contains($0) }
+    }
+
+    /// 译文没有带来新信息（原样返回，或只是把 OCR 错字改了改）：贴上去只会比原画面差。
+    public static func isRedundant(_ translation: String, of source: String) -> Bool {
+        func han(_ t: String) -> Int { t.unicodeScalars.filter(isHan).count }
+        return similarity(translation, source) > 0.85 && abs(han(translation) - han(source)) <= max(2, han(source) / 5)
+    }
+
+    /// 数字、单字符、代码、已经是目标语言的文字都不翻。
     public static func needsTranslation(_ s: String, target: String) -> Bool {
         let letters = s.filter(\.isLetter)
         guard letters.count >= 2 || letters.contains(where: isCJK) else { return false }
         guard letters.count * 3 >= s.filter({ !$0.isWhitespace }).count else { return false }
+        guard !looksLikeCode(s) else { return false }
         let lang = language(s)
         return !target.hasPrefix(lang)
     }

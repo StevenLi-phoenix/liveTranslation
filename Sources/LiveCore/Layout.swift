@@ -9,6 +9,8 @@ public struct OCRLine: Equatable, Sendable {
     public var confidence: Float
     /// 弧度。rect 是绕自身中心转正之后的框，所以 rect.height 始终是真实字高。
     public var angle: CGFloat
+    /// 行首有图标或列表符号（已从文字和框里剥掉，画面上保留原样）。
+    public var marked = false
     public init(_ text: String, _ rect: CGRect, _ confidence: Float = 1, angle: CGFloat = 0) { (self.text, self.rect, self.confidence, self.angle) = (text, rect, confidence, abs(angle) < 0.03 ? 0 : angle) }
 }
 
@@ -49,6 +51,24 @@ public enum Layout {
     static let paragraphHeightRatio: CGFloat = 0.72
     static let paragraphGap: ClosedRange<CGFloat> = -0.35...0.95
 
+    /// 两遍识别按位置对齐。alt 里认出汉字而 base 对应行没有汉字时，整行换成 alt 的。
+    public static func preferHan(_ base: [OCRLine], over alt: [OCRLine]) -> [OCRLine] {
+        func han(_ s: String) -> Int { s.unicodeScalars.filter(TextTools.isHan).count }
+        func same(_ a: CGRect, _ b: CGRect) -> Bool {
+            let i = a.intersection(b)
+            return !i.isNull && i.height > 0.5 * min(a.height, b.height) && i.width > 0.5 * min(a.width, b.width)
+        }
+        var out = base
+        for l in alt where han(l.text) >= 2 {
+            let hit = out.indices.filter { same(out[$0].rect, l.rect) }
+            if hit.isEmpty { if l.confidence >= 0.4 { out.append(l) }; continue }
+            guard hit.allSatisfy({ han(out[$0].text) == 0 }) else { continue }
+            for i in hit.reversed() { out.remove(at: i) }
+            out.append(l)
+        }
+        return out
+    }
+
     static func sameLine(_ a: CGRect, _ b: CGRect) -> Bool {
         let h = max(a.height, b.height)
         guard h > 0, min(a.height, b.height) / h >= minHeightRatio, abs(a.midY - b.midY) <= maxBaselineDrift * h else { return false }
@@ -70,25 +90,54 @@ public enum Layout {
         return out
     }
 
+    /// edge：这一列文字的右边界。
     /// 下一行是不是上一行折下来的。竖排菜单（New Game / Continue / Settings）必须保持独立。
-    static func continues(_ prev: OCRLine, _ next: OCRLine) -> Bool {
+    static func continues(_ prev: OCRLine, _ next: OCRLine, edge: CGFloat) -> Bool {
         guard prev.angle == 0, next.angle == 0 else { return false }
         let hp = prev.rect.height, hn = next.rect.height, h = max(hp, hn)
         guard min(hp, hn) / h >= paragraphHeightRatio, paragraphGap.contains((next.rect.minY - prev.rect.maxY) / h) else { return false }
         guard abs(prev.rect.minX - next.rect.minX) < h || abs(prev.rect.midX - next.rect.midX) < h else { return false }
         guard let last = prev.text.last, let first = next.text.first(where: { !$0.isWhitespace }) else { return false }
         if "-•·*▶►".contains(first) || ":：".contains(last) { return false }
-        if first.isLowercase || ",，、;".contains(last) { return true }
+        if next.marked || TextTools.looksLikeCode(prev.text) || TextTools.looksLikeCode(next.text) { return false }
+        // 折行的定义：下一行的第一个词在上一行放不下。放得下却换了行，说明是两条独立的内容（日志、列表）
+        let unit = prev.rect.width / CGFloat(max(prev.text.count, 1))
+        let word = unit * CGFloat(TextTools.isCJK(first) ? 1 : next.text.prefix { !$0.isWhitespace }.count + 1)
+        if prev.rect.width + word < next.rect.width * 0.98 { return false }
+        if abs(prev.rect.minX - next.rect.minX) < h, prev.rect.maxX + word < edge - h { return false }
         let cjk = TextTools.isCJK(last)
+        if first.isLowercase || ",，、;".contains(last) { return true }
         let long = cjk ? prev.text.count >= 8 : prev.text.split(separator: " ").count >= 4
         let wrapped = prev.rect.width >= next.rect.width * 0.75
         return long && wrapped
     }
 
+    /// 剥掉行首的图标和列表符号：它们不需要翻译，盖掉反而丢了原来的样子。
+    static func stripMarker(_ l: OCRLine) -> OCRLine {
+        let t = l.text, icons = "•·●○◐◑◉◦▪▶►▸✳✻✽＊*※☆★"
+        var n = t.prefix { icons.contains($0) || $0.isWhitespace }.count
+        if n == 0, let f = t.first, "-–—>+".contains(f), t.dropFirst().first == " " { n = 2 }
+        guard n > 0, n < t.count, t.prefix(n).contains(where: { !$0.isWhitespace }) else { return l }
+        var o = l
+        let cut = l.rect.width * CGFloat(n) / CGFloat(t.count)
+        o.text = String(t.dropFirst(n))
+        o.rect = CGRect(x: l.rect.minX + cut, y: l.rect.minY, width: l.rect.width - cut, height: l.rect.height)
+        o.marked = true
+        return o
+    }
+
     public static func paragraphs(_ input: [OCRLine]) -> [Paragraph] {
+        let lines = mergeLines(input).map(stripMarker).sorted { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) }
+        // 左边对齐、上下相连的一串行算一列，列里最靠右的位置就是右边界
+        var column = [Int](), edges = [CGFloat]()
+        for (i, l) in lines.enumerated() {
+            if let j = (0..<i).last(where: { let p = lines[$0].rect; return abs(p.minX - l.rect.minX) < l.rect.height && l.rect.minY - p.maxY < l.rect.height }) {
+                column.append(column[j]); edges[column[j]] = max(edges[column[j]], l.rect.maxX)
+            } else { column.append(edges.count); edges.append(l.rect.maxX) }
+        }
         var out: [Paragraph] = []
-        for l in mergeLines(input).sorted(by: { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) }) {
-            if let i = out.lastIndex(where: { continues($0.lines.last!, l) }) { out[i].lines.append(l) } else { out.append(Paragraph(lines: [l])) }
+        for (i, l) in lines.enumerated() {
+            if let k = out.lastIndex(where: { continues($0.lines.last!, l, edge: edges[column[i]]) }) { out[k].lines.append(l) } else { out.append(Paragraph(lines: [l])) }
         }
         return out
     }

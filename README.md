@@ -13,6 +13,7 @@ macOS 菜单栏工具。把当前窗口里的外文换成译文，贴在原来�
 
 - **译文跟着字走，不抖**：对话框移动、标题缩放旋转，译文同步变换。M4 Pro 实机录屏测得文字移动时上屏 53 fps（同一窗口不开翻译 57 fps），译文相对对话框的帧间抖动中位 0.2 px、最大 0.6 px。
 - **按句子翻译**：折行的字幕先拼成整句，竖排菜单保持独立。逐字打出的对白等停稳再翻。
+- **不添乱**：代码、命令、路径和已经是中文的内容原样保留，只替换真正需要翻译的文字。
 - **先快后好**：系统离线翻译先出初稿；填了接口的话，大模型带着同屏上下文精修后替换。同一句第二次出现直接用缓存。
 - **静止画面几乎不耗电**：文字所在区域的像素没变就不推理。
 
@@ -47,6 +48,7 @@ dist/LiveTranslation.app/Contents/MacOS/LiveTranslation --store-key MY_KEY --llm
 
 ```bash
 swift test
+.build/release/LiveTranslation --render in.png --out out.png                                     # 单张图片
 .build/release/LiveTranslation --render in.mp4 --out out.mp4 --duration 10 --dump dump.json   # 离线跑整条链路，不需要屏幕录制权限
 tools/make_testclip.py clip.mp4 && tools/score_testclip.py clip.mp4.json dump.json            # 压力测试与误差
 swiftc -O -o /tmp/ltsource tools/testsource.swift && tools/live_record.sh /tmp/ltsource rec.mov  # 实机录屏

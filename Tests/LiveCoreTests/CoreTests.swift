@@ -19,6 +19,16 @@ let screen = CGSize(width: 1280, height: 720)
     @Test func splitLineIsRejoined() {
         #expect(Layout.paragraphs([line("is optional", 208, 101, 100), line("But efficiency", 100, 100, 100)]).map(\.text) == ["But efficiency is optional"])
     }
+    @Test func terminalLinesStaySeparate() {
+        // 上方有一行更宽的，说明这一列还能写到更右边
+        let p = Layout.paragraphs([line("git add projects/-Users-me-Codes-api/memory 2>/dev/null; git commit -qm memory; ls /tmp | head -1", 160, -26, 1600), line("9c18d92 memory: post publishes with api/workers/blog", 150, 0, 630), line("ls: cannot access '/tmp/api-issues': No such file or directory", 150, 26, 750), line("n8 asleep", 150, 52, 108)])
+        #expect(p.count == 4)
+    }
+    @Test func mixedLineTakesHanReading() {
+        let auto = [line("post @ÆR deploy key", 0, 0, 200), line("ls: cannot access", 0, 30, 170), line("已关闭", 0, 60, 60)]
+        let zh = [line("post 仓库只读 deploy key", 0, 1, 202), line("Ls： cannot access", 0, 30, 170), line("己关闭", 0, 60, 60)]
+        #expect(Set(Layout.preferHan(auto, over: zh).map(\.text)) == ["post 仓库只读 deploy key", "ls: cannot access", "已关闭"])
+    }
     @Test func farHudValueIsNotJoined() { #expect(Layout.paragraphs([line("Speed", 0, 0, 60), line("120", 300, 0, 40)]).count == 2) }
 }
 
@@ -29,6 +39,15 @@ let screen = CGSize(width: 1280, height: 720)
         #expect(!TextTools.needsTranslation("12:45 / 60", target: "zh-Hans"))
         #expect(TextTools.needsTranslation("冒険の書をつくる", target: "zh-Hans"))
         #expect(TextTools.needsTranslation("New Game", target: "zh-Hans"))
+    }
+    @Test func codeIsLeftAlone() {
+        for c in ["s=open(p).read(); assert s.count(a)==1,(p,a)", "cd ~/.claude; git log --oneline -1 2>&1 | tail -1", "sub('blog_project_blog.md','post')"] { #expect(!TextTools.needsTranslation(c, target: "zh-Hans"), "\(c)") }
+        for c in ["ls: cannot access '/tmp/api-issues': No such file or directory", "bypass permissions on (shift+tab to cycle)", "Press [E] to open", "HP: 120/300 (Poisoned)", "Shell cwd was reset to /Users/me/Codes/api"] { #expect(TextTools.needsTranslation(c, target: "zh-Hans"), "\(c)") }
+        #expect(TextTools.isRedundant("sub'blog_project.md", of: "sUbC'blog_project.md") && !TextTools.isRedundant("设置", of: "Settings"))
+    }
+    @Test func iconsStayOnScreen() {
+        let p = Layout.paragraphs([line("• Baked for 1m", 100, 0, 140)])
+        #expect(p[0].text == "Baked for 1m" && p[0].rect.minX == 120)
     }
     @Test func queryCutsAtWord() {
         #expect(TextTools.spotQuery("Take this rusted key. Beyond the cellar", maxLen: 24) == "Take this rusted key.")

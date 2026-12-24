@@ -3,7 +3,7 @@ import CoreText
 import LiveCore
 
 /// 一段文字的原配色。译文用同样的底色和字色盖上去，看起来像原生界面。
-struct Palette { var background: SIMD3<Float>, foreground: SIMD3<Float> }
+struct Palette { var background: SIMD3<Float>, foreground: SIMD3<Float>, weight = NSFont.Weight.medium }
 
 enum Painter {
     static func palette(_ p: Paragraph, in f: Frame) -> Palette {
@@ -27,11 +27,13 @@ enum Painter {
             let ink = med(Array(inner.sorted { gap($0, bg) > gap($1, bg) }.prefix(max(8, inner.count / 14))))
             let lum = { (c: SIMD3<Float>) in (c * SIMD3(0.299, 0.587, 0.114)).sum() }
             let fg = abs(lum(ink) - lum(bg)) > 70 ? ink : (lum(bg) > 128 ? SIMD3<Float>(20, 20, 20) : SIMD3<Float>(245, 245, 245))
-            return Palette(background: bg, foreground: fg)
+            // 笔画像素占比估字重，让译文和旁边的原字粗细一致
+            let half = gap(ink, bg) / 2, cover = half < 20 ? 0.2 : Double(inner.filter { gap($0, bg) > half }.count) / Double(inner.count)
+            return Palette(background: bg, foreground: fg, weight: cover < 0.17 ? .regular : cover < 0.235 ? .medium : .bold)
         }
     }
 
-    static func box(_ p: Paragraph) -> CGRect { p.rect.insetBy(dx: -p.lineHeight * 0.18, dy: -p.lineHeight * 0.14) }
+    static func box(_ p: Paragraph) -> CGRect { p.rect.insetBy(dx: -p.lineHeight * 0.18, dy: -p.lineHeight * 0.05) }
 
     /// 画成一张透明图，尺寸 = box(p) × scale。
     static func image(_ text: String, _ p: Paragraph, _ c: Palette, scale: CGFloat) -> CGImage? {
@@ -47,7 +49,7 @@ enum Painter {
             let st = NSMutableParagraphStyle()
             st.alignment = p.isCentered ? .center : .left
             st.lineHeightMultiple = 1
-            let s = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: .medium), .foregroundColor: NSColor(cgColor: color(c.foreground, 1))!, .paragraphStyle: st])
+            let s = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: c.weight), .foregroundColor: NSColor(cgColor: color(c.foreground, 1))!, .paragraphStyle: st])
             let f = CTFramesetterCreateWithAttributedString(s)
             return (f, CTFramesetterSuggestFrameSizeWithConstraints(f, CFRange(), nil, CGSize(width: area.width, height: .greatestFiniteMagnitude), nil))
         }

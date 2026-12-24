@@ -1,10 +1,43 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+import ImageIO
 import LiveCore
 
 /// 离线模式：视频进，贴好译文的视频出。时间轴按视频时间走，OCR 结果照真实延迟迟到，和实时效果一致。
 enum Render {
+    /// 单张图片：识别、翻译、贴字一次，输出 PNG，并列出每段的原文与译文。
+    static func image(input: URL, output: URL, options: Engine.Options) async throws {
+        guard let src = CGImageSourceCreateWithURL(input as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw CocoaError(.fileReadCorruptFile) }
+        let W = img.width, H = img.height, engine = Engine(spotter: try? Spotter(models: Paths.models))
+        engine.options = options
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, W, H, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+        guard let pb else { throw CocoaError(.fileReadUnknown) }
+        CVPixelBufferLockBaseAddress(pb, [])
+        let g = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: W, height: H, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        g.setFillColor(CGColor(gray: 0, alpha: 1)); g.fill(CGRect(x: 0, y: 0, width: W, height: H))
+        g.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H))
+        CVPixelBufferUnlockBaseAddress(pb, [])
+        let f = Frame(buffer: pb, time: 0), p = await engine.read(f)
+        engine.ingest(p, from: f)
+        await engine.translatePending()
+        let stickers = engine.stickers(scale: 1, at: 0)
+        g.translateBy(x: 0, y: CGFloat(H)); g.scaleBy(x: 1, y: -1)
+        for s in stickers {
+            g.saveGState()
+            g.concatenate(CGAffineTransform(a: s.transform.a, b: s.transform.b, c: -s.transform.b, d: s.transform.a, tx: s.transform.tx, ty: s.transform.ty))
+            g.translateBy(x: s.box.minX, y: s.box.maxY); g.scaleBy(x: 1, y: -1)
+            g.draw(s.image, in: CGRect(origin: .zero, size: s.box.size))
+            g.restoreGState()
+        }
+        guard let out = g.makeImage(), let d = CGImageDestinationCreateWithURL(output as CFURL, "public.png" as CFString, 1, nil) else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(d, out, nil)
+        guard CGImageDestinationFinalize(d) else { throw CocoaError(.fileWriteUnknown) }
+        print("\(W)x\(H)｜OCR \(Int(engine.stats.ocrMs)) ms｜\(p.count) 段，贴 \(stickers.count) 段｜LLM \(engine.stats.llmError ?? (options.llm.ready ? "正常" : "未启用"))")
+        for b in engine.tracker.blocks { print("[\(b.paragraph.lines.count) 行] \(b.text)\n    → \(b.translation.map { TextTools.isRedundant($0, of: b.text) ? "（保留原文）" : $0 } ?? "（不译）")") }
+    }
+
     static func run(input: URL, output: URL, start: Double, duration: Double, crop: CGRect?, options: Engine.Options, fps: Double, dump: URL?, latency: Double) async throws {
         let engine = Engine(spotter: try Spotter(models: Paths.models))
         engine.options = options

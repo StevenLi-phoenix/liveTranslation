@@ -5,15 +5,18 @@ let args = CommandLine.arguments
 func value(_ k: String) -> String? { args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 
 if let input = value("--render") {
-    // LiveTranslation --render in.mp4 --out out.mp4 [--start s] [--duration s] [--crop x,y,w,h] [--fps n] [--app 名称] [--llm-base URL --llm-model M --llm-key-env 变量名]
+    // 图片：LiveTranslation --render in.png --out out.png
+    // 视频：LiveTranslation --render in.mp4 --out out.mp4 [--start s] [--duration s] [--crop x,y,w,h] [--fps n] [--app 名称] [--llm-base URL --llm-model M --llm-key-env 变量名]
     var o = Engine.Options()
     o.app = value("--app") ?? ""
     o.target = value("--target") ?? "zh-Hans"
     if let b = value("--llm-base"), let m = value("--llm-model"), let e = value("--llm-key-env") { o.llm = LLMConfig(base: b, model: m, key: ProcessInfo.processInfo.environment[e] ?? "") }
     let c = value("--crop")?.split(separator: ",").compactMap { Double($0) } ?? []
     let opt = o
+    let still = ["png", "jpg", "jpeg", "heic", "webp", "tiff"].contains(URL(filePath: input).pathExtension.lowercased())
     Task {
         do {
+            if still { try await Render.image(input: URL(filePath: input), output: URL(filePath: value("--out") ?? "out.png"), options: opt); exit(0) }
             try await Render.run(input: URL(filePath: input), output: URL(filePath: value("--out") ?? "out.mp4"), start: Double(value("--start") ?? "0")!, duration: Double(value("--duration") ?? "10")!,
                                  crop: c.count == 4 ? CGRect(x: c[0], y: c[1], width: c[2], height: c[3]) : nil, options: opt, fps: Double(value("--fps") ?? "30")!, dump: value("--dump").map { URL(filePath: $0) }, latency: Double(value("--latency") ?? "0")!)
             exit(0)

@@ -207,7 +207,7 @@ final class Engine: @unchecked Sendable {
     func stickers(scale: CGFloat, at time: Double, known: Double = .infinity) -> [Sticker] {
         lock.withLock {
             tracker.blocks.compactMap { b -> Sticker? in
-                guard b.visible, let t = b.translation, t != b.text else { return nil }
+                guard b.visible, let t = b.translation, !TextTools.isRedundant(t, of: b.text) else { return nil }
                 let l = look(b)
                 guard let c = l.palette else { return nil }
                 let k = "\(t)|\(b.paragraph.rect)|\(b.revision)|\(scale)"
