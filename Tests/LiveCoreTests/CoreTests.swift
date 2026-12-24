@@ -29,6 +29,17 @@ let screen = CGSize(width: 1280, height: 720)
         let zh = [line("post 仓库只读 deploy key", 0, 1, 202), line("Ls： cannot access", 0, 30, 170), line("己关闭", 0, 60, 60)]
         #expect(Set(Layout.preferHan(auto, over: zh).map(\.text)) == ["post 仓库只读 deploy key", "ls: cannot access", "已关闭"])
     }
+    @Test func rightAlignedGameLabels() {
+        func t(_ l: OCRLine, _ c: SIMD3<Float>) -> OCRLine { var o = l; o.tint = c; return o }
+        let red = SIMD3<Float>(255, 80, 80), teal = SIMD3<Float>(60, 120, 110)
+        let p = Layout.paragraphs([t(line("CIRCULATORY", 424, 482, 135, 22), red), t(line("SYSTEM", 478, 514, 81, 22), red), t(line("NO CYBERWARE TO INSTALL", 313, 553, 246, 18), teal)])
+        #expect(p.map(\.text) == ["CIRCULATORY SYSTEM", "NO CYBERWARE TO INSTALL"])
+        #expect(p.allSatisfy { $0.alignment == .trailing })
+    }
+    @Test func widerGapEndsParagraph() {
+        let p = Layout.paragraphs([line("Some call these decks battleships. When it comes", 0, 0, 330, 18), line("to system security and fortified anti-theft", 0, 20, 280, 18), line("protocols, it's a foolproof piece of machinery.", 0, 40, 300, 18), line("a weight row below", 0, 74, 140, 18)])
+        #expect(p.count == 2)
+    }
     @Test func farHudValueIsNotJoined() { #expect(Layout.paragraphs([line("Speed", 0, 0, 60), line("120", 300, 0, 40)]).count == 2) }
 }
 

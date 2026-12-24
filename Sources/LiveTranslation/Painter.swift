@@ -1,9 +1,13 @@
 import AppKit
 import CoreText
 import LiveCore
+import simd
 
 /// 一段文字的原配色。译文用同样的底色和字色盖上去，看起来像原生界面。
-struct Palette { var background: SIMD3<Float>, foreground: SIMD3<Float>, weight = NSFont.Weight.medium }
+struct Palette { var background: SIMD3<Float>, foreground: SIMD3<Float>, weight = NSFont.Weight.medium
+    /// 从左到右几段的底色。游戏界面多是渐变，整块纯色会很显眼。
+    var shades: [SIMD3<Float>] = []
+}
 
 enum Painter {
     static func palette(_ p: Paragraph, in f: Frame) -> Palette {
@@ -16,24 +20,46 @@ enum Painter {
             }
             func med(_ v: [SIMD3<Float>]) -> SIMD3<Float> { SIMD3(v.map(\.x).sorted()[v.count / 2], v.map(\.y).sorted()[v.count / 2], v.map(\.z).sorted()[v.count / 2]) }
             func gap(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { let d = a - b; return (d * d).sum().squareRoot() }
-            var ring = [SIMD3<Float>](), inner = [SIMD3<Float>]()
+            var ring = [SIMD3<Float>](), columns = [[SIMD3<Float>]](repeating: [], count: 8), inner = [SIMD3<Float>]()
             for l in p.lines {
                 let r = l.rect.insetBy(dx: -h * 0.15, dy: -h * 0.12)
-                for i in 0..<40 { let x = r.minX + r.width * (CGFloat(i) + 0.5) / 40; ring.append(at(x, r.minY)); ring.append(at(x, r.maxY - 1)) }
+                for i in 0..<40 { let x = r.minX + r.width * (CGFloat(i) + 0.5) / 40; 
+                    let k = min(7, max(0, Int((x - p.rect.minX) / max(p.rect.width, 1) * 8)))
+                    for y in [r.minY, r.maxY - 1] { let v = at(x, y); ring.append(v); columns[k].append(v) } }
                 for j in 0..<14 { for i in 0..<90 { inner.append(at(l.rect.minX + l.rect.width * (CGFloat(i) + 0.5) / 90, l.rect.minY + l.rect.height * (CGFloat(j) + 0.5) / 14)) } }
             }
             let bg = med(ring)
             // 与底色差距最大的一成像素就是笔画
             let ink = med(Array(inner.sorted { gap($0, bg) > gap($1, bg) }.prefix(max(8, inner.count / 14))))
             let lum = { (c: SIMD3<Float>) in (c * SIMD3(0.299, 0.587, 0.114)).sum() }
-            let fg = abs(lum(ink) - lum(bg)) > 70 ? ink : (lum(bg) > 128 ? SIMD3<Float>(20, 20, 20) : SIMD3<Float>(245, 245, 245))
+            // 对比太低时沿原色方向拉开，保住色相和“暗淡”的层次；实在认不出字色才用黑白
+            var fg = ink
+            let contrast = gap(ink, bg)
+            if contrast < 14 { fg = lum(bg) > 128 ? SIMD3(20, 20, 20) : SIMD3(245, 245, 245) }
+            else if contrast < 75 { fg = simd_clamp(bg + (ink - bg) * (75 / contrast), SIMD3(repeating: 0), SIMD3(repeating: 255)) }
+            // 某一段的底色离群太远，多半是压到了旁边的图标，用整体底色代替
+            let shades = columns.map { c -> SIMD3<Float> in guard c.count >= 2 else { return bg }; let m = med(c); return gap(m, bg) < 45 ? m : bg }
             // 笔画像素占比估字重，让译文和旁边的原字粗细一致
             let half = gap(ink, bg) / 2, cover = half < 20 ? 0.2 : Double(inner.filter { gap($0, bg) > half }.count) / Double(inner.count)
-            return Palette(background: bg, foreground: fg, weight: cover < 0.17 ? .regular : cover < 0.235 ? .medium : .bold)
+            return Palette(background: bg, foreground: fg, weight: cover < 0.17 ? .regular : cover < 0.235 ? .medium : .bold, shades: shades)
         }
     }
 
-    static func box(_ p: Paragraph) -> CGRect { p.rect.insetBy(dx: -p.lineHeight * 0.18, dy: -p.lineHeight * 0.05) }
+    /// 一小块区域的主色（按 32 级量化后的众数）：角标是实心底，普通文字则是背景占多数。
+    static func fill(_ r: CGRect, in f: Frame) -> SIMD3<Float> {
+        f.withPixels { px, stride in
+            var bins: [Int: (n: Int, sum: SIMD3<Float>)] = [:]
+            for j in 0..<16 { for i in 0..<24 {
+                let x = min(max(Int(r.minX + r.width * (CGFloat(i) + 0.5) / 24), 0), f.width - 1), y = min(max(Int(r.minY + r.height * (CGFloat(j) + 0.5) / 16), 0), f.height - 1)
+                let q = px + y * stride + x * 4, k = Int(q[2] >> 5) << 6 | Int(q[1] >> 5) << 3 | Int(q[0] >> 5)
+                var e = bins[k] ?? (0, .zero); e.n += 1; e.sum += SIMD3(Float(q[2]), Float(q[1]), Float(q[0])); bins[k] = e
+            } }
+            let top = bins.values.max { $0.n < $1.n }!
+            return top.sum / Float(top.n)
+        }
+    }
+
+    static func box(_ p: Paragraph) -> CGRect { p.rect.insetBy(dx: -p.lineHeight * 0.18, dy: -p.pad) }
 
     /// 画成一张透明图，尺寸 = box(p) × scale。
     static func image(_ text: String, _ p: Paragraph, _ c: Palette, scale: CGFloat) -> CGImage? {
@@ -42,12 +68,16 @@ enum Painter {
         func color(_ v: SIMD3<Float>, _ a: CGFloat) -> CGColor { CGColor(srgbRed: CGFloat(v.x) / 255, green: CGFloat(v.y) / 255, blue: CGFloat(v.z) / 255, alpha: a) }
         let full = CGRect(x: 0, y: 0, width: w, height: h), lh = p.lineHeight * scale, r = min(lh * 0.22, CGFloat(h) / 2, CGFloat(w) / 2)
         g.addPath(CGPath(roundedRect: full, cornerWidth: r, cornerHeight: r, transform: nil))
-        g.setFillColor(color(c.background, 1)); g.fillPath()
+        if c.shades.count > 1, let grad = CGGradient(colorsSpace: g.colorSpace, colors: c.shades.map { color($0, 1) } as CFArray, locations: nil) {
+            g.saveGState(); g.clip()
+            g.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: 0), options: [])
+            g.restoreGState()
+        } else { g.setFillColor(color(c.background, 1)); g.fillPath() }
 
         let area = full.insetBy(dx: lh * 0.12, dy: 0)
         func setter(_ size: CGFloat) -> (CTFramesetter, CGSize) {
             let st = NSMutableParagraphStyle()
-            st.alignment = p.isCentered ? .center : .left
+            st.alignment = p.alignment == .center ? .center : p.alignment == .trailing ? .right : .left
             st.lineHeightMultiple = 1
             let s = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: size, weight: c.weight), .foregroundColor: NSColor(cgColor: color(c.foreground, 1))!, .paragraphStyle: st])
             let f = CTFramesetterCreateWithAttributedString(s)

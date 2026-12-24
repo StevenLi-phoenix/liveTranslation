@@ -51,7 +51,7 @@ public enum TextTools {
     public static func looksLikeCode(_ s: String) -> Bool {
         let ink = s.filter { !$0.isWhitespace }.count
         let marks = s.filter { "{}()[];=<>|&$`\\/_~\"'“”（）".contains($0) }.count
-        return marks >= 4 && Double(marks) > 0.12 * Double(ink) && s.contains { ";=|&${}~`_<>".contains($0) }
+        return marks >= 4 && Double(marks) > 0.1 * Double(ink) && s.contains { ";=|&${}~`_<>".contains($0) }
     }
 
     /// 译文没有带来新信息（原样返回，或只是把 OCR 错字改了改）：贴上去只会比原画面差。
