@@ -400,7 +400,7 @@ class Engine:
         engine = f"{tr.config.model}|{opt.app}"
         rest = []
         for j in jobs:
-            hit = opt.glossary.get(j[2]) or self.cache.get(prompt.cache_key(j[2], engine, opt.target))
+            hit = opt.glossary.get(j[2]) or self.cache.get(prompt.cache_key(j[2], engine, opt.target, opt.glossary))
             if hit:
                 self._apply(tracker, j, hit)
             else:
@@ -418,7 +418,7 @@ class Engine:
         for j, s in zip(rest, res):
             if s:
                 self._apply(tracker, j, s)
-                self.cache.set(prompt.cache_key(j[2], engine, opt.target), s)
+                self.cache.set(prompt.cache_key(j[2], engine, opt.target, opt.glossary), s)
         self.on_change()
 
     def _apply(self, tracker: Tracker, j: tuple[int, int, str], s: str) -> None:

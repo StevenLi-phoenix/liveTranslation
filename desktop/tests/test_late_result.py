@@ -38,4 +38,4 @@ def test_late_result_stays_with_its_window_and_language():
     tr.reply.set()
     t.join(5)
     assert [b.translation for b in e.tracker.blocks] == [None]
-    assert e.cache.map == {cache_key("Text from the old window", "fake|old", "zh-Hans"): "旧窗口的译文"}
+    assert e.cache.map == {cache_key("Text from the old window", "fake|old", "zh-Hans", {}): "旧窗口的译文"}
