@@ -110,21 +110,23 @@ def test_unchanged_lines_are_not_recognized_again(scene, parts):
     assert menu <= {x[1] for x in a} and menu <= {x[1] for x in b}
 
 
-def test_changed_digit_is_recognized_again():
+@pytest.mark.parametrize("ink", [240, 90])
+def test_changed_digit_is_recognized_again(ink):
     import cv2
 
     from livetranslation.reader import _Seen
 
-    def line(s: str) -> np.ndarray:
-        im = np.full((40, 420, 3), 30, np.uint8)
-        cv2.putText(im, s, (6, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 240, 240), 2, cv2.LINE_AA)
+    def screen(s: str) -> np.ndarray:
+        im = np.full((80, 460, 3), 30, np.uint8)
+        cv2.putText(im, s, (26, 49), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (ink,) * 3, 2, cv2.LINE_AA)
         return im
 
+    box = np.array([[20, 20], [360, 20], [360, 60], [20, 60]], np.float32)
     seen = _Seen()
-    seen.add(seen.sign(line("Health points 120 / 300")), "120", 1.0)
-    assert seen.find(seen.sign(line("Health points 120 / 300")))
-    assert not seen.find(seen.sign(line("Health points 128 / 300")))
-    assert not seen.find(seen.sign(line("Health points 121 / 300")))
+    seen.add(screen("Health points 120 / 300"), box, "120", 1.0)
+    assert seen.find(screen("Health points 120 / 300"), box + 2)  # 检测框抖两个像素不影响
+    for s in ("128", "121", "170"):
+        assert not seen.find(screen(f"Health points {s} / 300"), box), s
 
 
 def test_text_that_disappears_is_removed(scene, parts):

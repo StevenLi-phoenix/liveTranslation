@@ -9,49 +9,45 @@ from dataclasses import replace
 import cv2
 import numpy as np
 
-from .core.geometry import Quad, Rect
+from .core.geometry import Quad, Rect, iou
 from .core.layout import Line, Paragraph, paragraphs, strip_marker
 from .imaging import Frame, blank, fill, icon_edge, palette
 
 
 class _Seen:
-    """认过的行。图像没变就直接用上次的文字：认字占 OCR 耗时的大头，而屏幕上多数行一直没变。
+    """认过的行。屏幕上同一位置的像素没变，就直接用上次的文字：认字占 OCR 耗时的大头，而多数行一直没变。
 
-    只放行静止的行：移动文字的检测框每次差一两个像素，带来的差异比“120 变成 128”还大，分不开。"""
-
-    H = 24
+    比的是固定位置而不是检测框里的图：检测框每次会抖一两个像素，带来的差异比“120 变成 128”还大。"""
 
     def __init__(self, limit: int = 160) -> None:
-        self.items: deque[tuple[np.ndarray, str, float]] = deque(maxlen=limit)
+        self.items: deque[tuple[Rect, np.ndarray, np.ndarray, str, float]] = deque(maxlen=limit)
 
-    def sign(self, crop: np.ndarray) -> np.ndarray:
-        w = max(8, round(crop.shape[1] / crop.shape[0] * self.H))
-        g = cv2.resize(crop[..., 1], (w, self.H), interpolation=cv2.INTER_AREA).astype(np.float32)
-        lo, hi = np.percentile(g, (2, 98))
-        return ((g - lo) / max(hi - lo, 12.0)).astype(np.float32)
+    @staticmethod
+    def _cut(image: np.ndarray, box: np.ndarray) -> tuple[Rect, np.ndarray]:
+        h, w = image.shape[:2]
+        x0, y0 = (max(0, int(v)) for v in box.min(0))
+        x1, y1 = min(w, int(box[:, 0].max()) + 1), min(h, int(box[:, 1].max()) + 1)
+        return Rect(x0, y0, x1 - x0, y1 - y0), image[y0:y1, x0:x1, 1]
 
-    def find(self, s: np.ndarray) -> tuple[str, float] | None:
-        for i, (k, text, score) in enumerate(self.items):
-            if abs(k.shape[1] - s.shape[1]) > max(2, 0.02 * s.shape[1]):
+    def find(self, image: np.ndarray, box: np.ndarray) -> tuple[np.ndarray, str, float] | None:
+        r, _ = self._cut(image, box)
+        for q, patch, old, text, score in self.items:
+            if iou(r, q) < 0.7:
                 continue
-            k2 = k if k.shape == s.shape else cv2.resize(k, (s.shape[1], self.H))
-            padded = cv2.copyMakeBorder(s, 2, 2, 2, 2, cv2.BORDER_REPLICATE)
-            m = cv2.matchTemplate(padded, k2, cv2.TM_CCOEFF_NORMED)
-            _, v, _, (x, y) = cv2.minMaxLoc(m)
-            if v < 0.99:
+            now = image[int(q.y) : int(q.y1), int(q.x) : int(q.x1), 1]
+            if now.shape != patch.shape:
                 continue
-            # 整行很像还不够：逐个字宽比，数字变了一位也要重认
-            d = np.abs(padded[y : y + self.H, x : x + s.shape[1]] - k2).mean(0)
-            n = self.H // 4
-            if np.convolve(d, np.ones(n) / n, "same").max() < 0.04:
-                if i:  # 常用的放前面
-                    del self.items[i]
-                    self.items.appendleft((k, text, score))
-                return text, score
+            lo, hi = np.percentile(patch, (2, 98))
+            d = np.abs(now.astype(np.int16) - patch).mean(0)
+            n = max(2, patch.shape[0] // 4)  # 逐个字宽比，数字变了一位也要重认
+            if np.convolve(d, np.ones(n) / n, "same").max() < max(1.5, 0.04 * (hi - lo)):
+                return old, text, score
         return None
 
-    def add(self, s: np.ndarray, text: str, score: float) -> None:
-        self.items.appendleft((s, text, score))
+    def add(self, image: np.ndarray, box: np.ndarray, text: str, score: float) -> None:
+        r, patch = self._cut(image, box)
+        self.items = deque((i for i in self.items if iou(r, i[0]) <= 0.5), self.items.maxlen)
+        self.items.appendleft((r, patch.copy(), box, text, score))
 
 
 def _crop(image: np.ndarray, box: np.ndarray) -> np.ndarray:
@@ -80,19 +76,16 @@ class Reader:
 
         boxes = self.engine(image, use_det=True, use_cls=False, use_rec=False).boxes
         boxes = [np.asarray(b, np.float32) for b in boxes] if boxes is not None else []
-        crops = [_crop(image, b) for b in boxes]
-        # 竖着的长条不是横排文字
-        keep = [i for i, c in enumerate(crops) if c.shape[0] < 1.5 * c.shape[1]]
-        signs = {i: self.seen.sign(crops[i]) for i in keep}
-        found = {i: self.seen.find(signs[i]) for i in keep}
-        todo = [i for i in keep if found[i] is None]
+        found = [self.seen.find(image, b) for b in boxes]
+        crops = {i: _crop(image, b) for i, b in enumerate(boxes) if found[i] is None}
+        todo = [i for i, c in crops.items() if c.shape[0] < 1.5 * c.shape[1]]  # 竖着的长条不是横排文字
         if todo:
             r = self.engine._load_rec_model()(TextRecInput(img=[crops[i] for i in todo]))
             for i, s, v in zip(todo, r.txts or (), r.scores or ()):
-                found[i] = (s, float(v))
-                self.seen.add(signs[i], s, float(v))
+                found[i] = (boxes[i], s, float(v))
+                self.seen.add(image, *found[i])
         self.recognized = len(todo)
-        return [(boxes[i], *f) for i in keep if (f := found[i])]
+        return [x for x in found if x]
 
     def read(self, f: Frame) -> list[Paragraph]:
         lines: list[Line] = []
