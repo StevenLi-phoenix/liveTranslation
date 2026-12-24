@@ -2,7 +2,7 @@
 name = "livetranslation"
 version = "0.2.0"
 description = "Live on-screen translation overlay for Windows and Linux"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 license = "MIT"
 dependencies = [
   "PySide6-Essentials>=6.8",

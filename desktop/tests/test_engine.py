@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":  # 离屏模式不会自己找系统字体
+    os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
 from livetranslation import paths
 
 if not (paths.models() / "spotter.onnx").exists():

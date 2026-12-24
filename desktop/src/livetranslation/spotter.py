@@ -61,6 +61,8 @@ class Spotter:
         for p in providers():
             try:
                 s = session(path, [p])
+                if s.get_providers()[0] != p:  # 没有可用的显卡时 ORT 会悄悄退回 CPU
+                    continue
                 feed = {i.name: np.zeros(i.shape, np.float32) for i in s.get_inputs()}
                 ms = []
                 for _ in range(4):

@@ -24,9 +24,11 @@ struct Frame: @unchecked Sendable {
         return withPixels { p, stride in
             var out = [UInt8](); out.reserveCapacity(240)
             for j in 0..<8 { for i in 0..<30 {
-                let x = Int(r.minX + (CGFloat(i) + 0.5) / 30 * r.width), y = Int(r.minY + (CGFloat(j) + 0.5) / 8 * r.height)
-                let q = p + min(y, height - 1) * stride + min(x, width - 1) * 4
-                out.append(UInt8((Int(q[0]) * 29 + Int(q[1]) * 150 + Int(q[2]) * 77) >> 8))
+                let fx: CGFloat = (CGFloat(i) + 0.5) / 30, fy: CGFloat = (CGFloat(j) + 0.5) / 8
+                let x: Int = min(Int(r.minX + fx * r.width), width - 1), y: Int = min(Int(r.minY + fy * r.height), height - 1)
+                let q = p + (y * stride + x * 4)
+                let b = Int(q[0]) * 29, g = Int(q[1]) * 150, red = Int(q[2]) * 77
+                out.append(UInt8((b + g + red) >> 8))
             } }
             return out
         }

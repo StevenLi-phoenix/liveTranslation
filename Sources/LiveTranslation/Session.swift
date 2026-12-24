@@ -8,7 +8,7 @@ import LiveCore
 /// - 文字在动：浮层显示 `delay` 秒前抓到的那一帧，译文按这一帧的跟踪结果画在上面一起上屏，不会相对抖动。
 ///   逐帧跟踪靠像素配准（毫秒级），QTS 异步纠偏，所以帧率跟着抓屏走，不受 QTS 限制。
 @MainActor final class Session: NSObject {
-    static let delay = 0.05, linger = 0.6
+    nonisolated static let delay = 0.05, linger = 0.6
     private let engine: Engine, overlay = Overlay()
     private var capture: Capture?, target: Target?, link: CADisplayLink?, switching = false, pid: pid_t?, ticks = 0, pinned = false
     var appName: String?

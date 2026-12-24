@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 [ -f Models/meta.json ] || { echo "缺少 Models/，先跑 scripts/fetch_models.py macos" >&2; exit 1; }
 swift build -c release
 VERSION="$(awk -F'[][]' '/^## \[[0-9]/{print $2; exit}' CHANGELOG.md)"
-APP=dist/LiveTranslation.app
-[ ! -e "$APP" ] || /usr/bin/trash "$APP" 2>/dev/null || rm -rf dist/LiveTranslation.app
+APP="${OUT_APP:-dist/LiveTranslation.app}"
+[ ! -e "$APP" ] || /usr/bin/trash "$APP" 2>/dev/null || rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/LiveTranslation "$APP/Contents/MacOS/"
 cp -R Models LICENSE THIRD_PARTY.md "$APP/Contents/Resources/"
@@ -25,10 +25,10 @@ cat > "$APP/Contents/Info.plist" <<P
 </dict></plist>
 P
 ID="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/^ *1\)/{print $2}')}"
-codesign --force --options runtime --sign "${ID:--}" "$APP"
+codesign --force --options runtime ${CODESIGN_TIMESTAMP:+--timestamp} --sign "${ID:--}" "$APP"
 codesign --verify --strict "$APP"
 if [ -z "${SKIP_WARM:-}" ]; then
   echo "预热识别模型（本机首次约 30 秒）"
   "$APP/Contents/MacOS/LiveTranslation" --warm
 fi
-echo "$PWD/$APP"
+echo "$APP"
