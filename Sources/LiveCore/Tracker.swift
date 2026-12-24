@@ -12,7 +12,7 @@ public final class Block {
     public internal(set) var revision = 0               // 文字每变一次 +1，丢弃过期译文用
     public internal(set) var translation: String?
     public internal(set) var refined = false
-    var stable = true, requested = -1
+    var stable = true, requested = -1, source = ""  // source：送去翻译的那份原文
     var reference: Quad?, ocrMisses = 0, spotMisses = 0
     /// 每次重新锚定 +1。异步结果带着出发时的编号回来，对不上就作废：那时找的可能是另一行字。
     public internal(set) var epoch = 0
@@ -150,16 +150,18 @@ public final class Tracker {
     private func confirm(_ b: Block, _ p: Paragraph, _ predicted: CGRect, _ t0: Double, _ frame: CGSize) {
         b.ocrMisses = 0; b.spotMisses = 0; b.visible = true
         let old = b.text, new = p.text, sim = TextTools.similarity(old, new)
-        // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白和变了的数字必须跟进
+        // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
         let n0 = TextTools.normalize(old), n1 = TextTools.normalize(new)
         let grew = n1.count > n0.count + 1 || (n1.count > n0.count && n1.starts(with: n0))
-        let changed = sim < 0.85 || grew || TextTools.numbersChanged(old, new)
+        let changed = sim < 0.85 || grew
+        // 金币、倒计时：长句里只变几位数字也在 0.85 以内。直接把新数字填进译文，不为它再请求一次
+        let ticked = changed ? nil : b.translation.flatMap { TextTools.renumber(old, $0, new) }
         let r = p.bounds, h = p.lineHeight
         // QTS 盯得住就以它为准：OCR 框会抖、被屏幕边缘切掉一截时还会变窄，跟着它重排会让译文跳动
         let clipped = r.minX < h || r.minY < h || r.maxX > frame.width - h || r.maxY > frame.height - h
         let agrees = distance(r.mid, predicted.mid) < 0.6 * h && b.paragraph.lines.count == p.lines.count
         let still = b.locked && (agrees || clipped) || (distance(r.mid, predicted.mid) < 0.2 * h && abs(r.height - predicted.height) < 0.2 * h && abs(r.width - predicted.width) < max(0.5 * h, 0.05 * predicted.width))
-        if changed || !still {
+        if changed || ticked != nil || !still {
             let start = p.pose, back = b.transform(at: t0).inverse
             let later = b.history.filter { $0.t > t0 }.map { (t: $0.t, m: start.then(back.then($0.m))) }
             b.paragraph = p
@@ -175,7 +177,10 @@ public final class Tracker {
             b.stable = !(grew && sim > 0.3)
             // 逐字打出时先露出原文，停稳再贴；只差一两个字母的补全保留旧译文，免得闪
             if grew ? n1.count > n0.count + 2 : sim < 0.5 { b.translation = nil }
-        } else { b.stable = true }
+        } else {
+            b.stable = true
+            if let ticked { b.text = new; b.translation = ticked }
+        }
     }
 
     /// 在 OCR 那一帧上量出参考框：之后每帧都和它比，识别延迟不会变成位置偏差。
@@ -237,12 +242,12 @@ public final class Tracker {
     /// 需要翻译的段；逐字打出的对白等停稳再送，不为半句话花钱。
     public func takePending(target: String) -> [(block: Block, revision: Int, text: String)] {
         blocks.filter { $0.requested != $0.revision && $0.stable && TextTools.needsTranslation($0.text, target: target) }
-            .map { $0.requested = $0.revision; return ($0, $0.revision, $0.text) }
+            .map { $0.requested = $0.revision; $0.source = $0.text; return ($0, $0.revision, $0.text) }
     }
 
     public func apply(_ translation: String, to id: Int, revision: Int, refined: Bool) {
         guard let b = blocks.first(where: { $0.id == id }), b.revision == revision, refined || !b.refined else { return }
-        b.translation = translation
+        b.translation = TextTools.renumber(b.source, translation, b.text) ?? translation  // 请求途中数字可能又变了
         b.refined = refined
     }
     public func reset() { blocks = [] }

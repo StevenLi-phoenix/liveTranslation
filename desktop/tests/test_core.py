@@ -74,14 +74,25 @@ def test_jitter_does_not_move_or_retranslate():
     assert len(t.blocks) == 1 and t.blocks[0].quad.tl == (100, 100) and not t.take_pending("zh-Hans")
 
 
-def test_changed_number_is_new_text():
+def test_changed_number_updates_translation_in_place():
     t = Tracker()
     feed(t, line("Gold remaining: 120 coins", 100, 100, 260), at=0)
-    t.take_pending("zh-Hans")
-    feed(t, line("Gold remaining: 12O coins", 100, 100, 260), at=0.3)  # 0 认成 O：抖动
-    assert not t.take_pending("zh-Hans")
-    feed(t, line("Gold remaining: 950 coins", 100, 100, 260), at=0.6)
-    assert [x[2] for x in t.take_pending("zh-Hans")] == ["Gold remaining: 950 coins"] and len(t.blocks) == 1
+    (id, revision, _), = t.take_pending("zh-Hans")
+    feed(t, line("Gold remaining: 121 coins", 100, 100, 260), at=0.3)
+    t.apply("剩余金币 120 枚", id, revision)
+    for i, (seen, shown) in enumerate([("121", "121"), ("12I", "121"), ("950", "950"), ("1,000", "1,000")]):
+        feed(t, line(f"Gold remaining: {seen} coins", 100, 100, 260), at=0.6 + i)
+        assert t.blocks[0].translation == f"剩余金币 {shown} 枚" and not t.take_pending("zh-Hans")
+
+
+def test_late_translation_gets_current_number():
+    t = Tracker()
+    feed(t, line("Gold remaining: 120 coins", 100, 100, 260), at=0)
+    (id, revision, _), = t.take_pending("zh-Hans")
+    t.apply("初稿 120", id, revision)
+    feed(t, line("Gold remaining: 121 coins", 100, 100, 260), at=0.3)
+    t.apply("剩余金币 120 枚", id, revision)
+    assert t.blocks[0].translation == "剩余金币 121 枚"
 
 
 def test_late_ocr_keeps_motion():

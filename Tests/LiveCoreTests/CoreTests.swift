@@ -177,14 +177,21 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         #expect(t.observe(t.blocks[0], spots: [Spot(quad: Quad(hello.rect), score: 1)], at: 0.1))
         #expect(!t.observe(t.blocks[0], spots: [], at: 0.2))
     }
-    @Test func changedNumberIsNewText() {
+    @Test func changedNumberUpdatesTranslationInPlace() {
         let t = Tracker()
-        func feed(_ s: String, _ at: Double) { t.ingest(Layout.paragraphs([line(s, 100, 100, 260)]), capturedAt: at, frame: screen) }
-        feed("Gold remaining: 120 coins", 0); _ = t.takePending(target: "zh-Hans")
-        feed("Gold remaining: 12O coins", 0.3)  // 0 认成 O：抖动
-        #expect(t.takePending(target: "zh-Hans").isEmpty)
-        feed("Gold remaining: 950 coins", 0.6)
-        #expect(t.takePending(target: "zh-Hans").map(\.text) == ["Gold remaining: 950 coins"])
+        func feed(_ s: String, _ at: Double) { t.ingest(Layout.paragraphs([line("Gold remaining: \(s) coins", 100, 100, 260)]), capturedAt: at, frame: screen) }
+        feed("120", 0)
+        let p = t.takePending(target: "zh-Hans")[0]
+        t.apply("初稿 120", to: p.block.id, revision: p.revision, refined: false)
+        feed("121", 0.3)
+        #expect(t.blocks[0].translation == "初稿 121")
+        t.apply("剩余金币 120 枚", to: p.block.id, revision: p.revision, refined: true)  // 精修回来时数字已经变了
+        #expect(t.blocks[0].translation == "剩余金币 121 枚")
+        for (i, (seen, shown)) in [("12I", "121"), ("950", "950"), ("1,000", "1,000")].enumerated() {
+            feed(seen, 0.6 + Double(i))
+            #expect(t.blocks[0].translation == "剩余金币 \(shown) 枚")
+            #expect(t.takePending(target: "zh-Hans").isEmpty)
+        }
     }
     @Test func typewriterWaitsUntilStable() {
         let t = Tracker()

@@ -18,7 +18,6 @@ final class Engine: @unchecked Sendable {
     var onChange: (() -> Void)?
     private let lock = NSRecursiveLock(), reader = Reader(), offline = OfflineTranslator()
     static let cache = TranslationCache(url: Paths.support.appending(path: "cache.jsonl"))
-    private var forms: [String: (source: String, done: String)] = [:]  // 句子样式 → 最近一次的原文与译文，只变数字时套用
     private var context: [(text: String, done: String?)] = [], lastRead: [UInt8] = [], lastReadAt = -10.0, lost = false, zoomNext = false, settled = true, previous: Frame?
 
     init(spotter: Spotter?) { self.spotter = spotter }
@@ -199,7 +198,6 @@ final class Engine: @unchecked Sendable {
         for j in jobs {
             if let g = opt.glossary[j.text] { apply(j, g, true) }
             else if opt.llm.ready, let hit = Self.cache[TranslationCache.key(j.text, engine: fine, target: opt.target)] { apply(j, hit, true) }
-            else if opt.llm.ready, let known = lock.withLock({ forms[TranslationCache.key(TextTools.numberForm(j.text), engine: fine, target: opt.target)] }), let s = TextTools.renumber(known.source, known.done, j.text) { apply(j, s, true) }
             else { rest.append(j) }
         }
         onChange?()
@@ -215,10 +213,7 @@ final class Engine: @unchecked Sendable {
         }()
         for (j, s) in zip(todo, await offline.translate(todo.map(\.text), target: opt.target)) { if let s { apply(j, s, false) } }
         onChange?()
-        for (j, s) in zip(todo, await refined) { if let s {
-            apply(j, s, true); Self.cache.set(TranslationCache.key(j.text, engine: fine, target: opt.target), s)
-            if !TextTools.numbers(j.text).isEmpty { lock.withLock { forms[TranslationCache.key(TextTools.numberForm(j.text), engine: fine, target: opt.target)] = (j.text, s) } }
-        } }
+        for (j, s) in zip(todo, await refined) { if let s { apply(j, s, true); Self.cache.set(TranslationCache.key(j.text, engine: fine, target: opt.target), s) } }
         onChange?()
     }
 

@@ -25,6 +25,7 @@ class Block:
         self.revision = 0  # 文字每变一次 +1，丢弃过期译文用
         self.epoch = 0  # 每次重新锚定 +1，丢弃过期的定位结果用
         self.translation: str | None = None
+        self.source = ""  # 送去翻译的那份原文
         self.stable = True
         self.requested = -1
         self.reference: Quad | None = None
@@ -175,16 +176,18 @@ class Tracker:
         b.ocr_misses = b.spot_misses = 0
         b.visible = True
         sim, n0, n1 = T.similarity(b.text, p.text), T.normalize(b.text), T.normalize(p.text)
-        # 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白和变了的数字必须跟进
+        # 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
         grew = len(n1) > len(n0) + 1 or (len(n1) > len(n0) and n1.startswith(n0))
-        changed = sim < 0.85 or grew or T.numbers_changed(b.text, p.text)
+        changed = sim < 0.85 or grew
+        # 金币、倒计时：长句里只变几位数字也在 0.85 以内。直接把新数字填进译文，不为它再请求一次
+        ticked = None if changed or b.translation is None else T.renumber(b.text, b.translation, p.text)
         r, h = p.bounds, p.line_height
         # QTS 盯得住就以它为准：OCR 框会抖、被屏幕边缘切掉一截时还会变窄，跟着重排会让译文跳动
         clipped = r.x < h or r.y < h or r.x1 > frame[0] - h or r.y1 > frame[1] - h
         d = dist(r.mid, pred.mid)
         agrees = d < 0.6 * h and len(b.paragraph.lines) == len(p.lines)
         still = (b.locked and (agrees or clipped)) or (d < 0.2 * h and abs(r.h - pred.h) < 0.2 * h and abs(r.w - pred.w) < max(0.5 * h, 0.05 * pred.w))
-        if changed or not still:
+        if changed or ticked or not still:
             start, back = p.pose, b.at(t0).inverse
             b.history = [(t0, start)] + [(t, start.then(back.then(m))) for t, m in b.history if t > t0]
             b.transform = b.history[-1][1]
@@ -201,6 +204,8 @@ class Tracker:
                 b.translation = None
         else:
             b.stable = True
+            if ticked:
+                b.text, b.translation = p.text, ticked
 
     def calibrate(self, b: Block, spots: list[Spot], t0: float) -> None:
         """在 OCR 那一帧上量出参考框：之后每帧都和它比，识别延迟不会变成位置偏差。"""
@@ -278,11 +283,11 @@ class Tracker:
         out = []
         for b in self.blocks:
             if b.requested != b.revision and b.stable and T.needs_translation(b.text, target):
-                b.requested = b.revision
+                b.requested, b.source = b.revision, b.text
                 out.append((b.id, b.revision, b.text))
         return out
 
     def apply(self, s: str, id: int, revision: int) -> None:
         for b in self.blocks:
             if b.id == id and b.revision == revision:
-                b.translation = s
+                b.translation = T.renumber(b.source, s, b.text) or s  # 请求途中数字可能又变了

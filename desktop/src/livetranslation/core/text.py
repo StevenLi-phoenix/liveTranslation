@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 CONFUSABLE = str.maketrans({"0": "O", "5": "S", "8": "B", "1": "I", "2": "Z", "6": "G"})
+_NUMBER = re.compile(r"[0-9]+(?:[.,][0-9]+)*")  # 1,200 算一个数
 _CODE_MARKS = set("{}()[];=<>|&$`\\/_~\"'“”（）")
 _CODE_STRONG = set(";=|&${}~`_<>")
 
@@ -52,32 +53,15 @@ def similarity(a: str, b: str) -> float:
     return 1 - row[-1] / max(len(x), len(y))
 
 
-def numbers(s: str) -> list[str]:
-    return re.findall("[0-9]+", s)
-
-
-def numbers_changed(a: str, b: str) -> bool:
-    """金币、弹药、倒计时：只差一位数字也是新内容。0 认成 O 这类易混字符仍算抖动。"""
-    return numbers(a) != numbers(b) and normalize(a) != normalize(b)
-
-
-def number_form(s: str) -> str:
-    """只有数字不同的句子归为同一个样式。"""
-    return re.sub("[0-9]+", "0", s)
-
-
 def renumber(source: str, translation: str, new: str) -> str | None:
-    """同一句话只变了数字：把新数字填进旧译文，不必再请求一次。数字对不上号时返回 None。"""
-    a, b, v = numbers(source), numbers(new), numbers(translation)
-    if not a or number_form(source) != number_form(new) or sorted(a) != sorted(v):
+    """同一句话只变了数字：把新数字填进旧译文。不是这种情况，或译文里的数字和原文对不上号，返回 None。"""
+    a, b, v = _NUMBER.findall(source), _NUMBER.findall(new), _NUMBER.findall(translation)
+    if a == b or _NUMBER.sub("0", source) != _NUMBER.sub("0", new) or sorted(a) != sorted(v):
         return None
-    if a == v:
-        order = iter(b)
-    elif len(set(a)) == len(a):
-        order = iter([b[a.index(x)] for x in v])
-    else:
+    if a != v and len(set(a)) < len(a):
         return None
-    return re.sub("[0-9]+", lambda _: next(order), translation)
+    order = iter(b if a == v else [b[a.index(x)] for x in v])
+    return _NUMBER.sub(lambda _: next(order), translation)
 
 
 def language(s: str) -> str:
