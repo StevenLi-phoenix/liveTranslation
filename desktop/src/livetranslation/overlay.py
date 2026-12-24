@@ -84,7 +84,7 @@ class Overlay(QWidget):
         if self.frame:
             i = self.frame.image
             g.drawImage(0, 0, QImage(i.data, i.shape[1], i.shape[0], i.strides[0], QImage.Format.Format_RGB32))
-        painter.draw(g, self.stickers, 2.0 if any(k.transform.b or k.transform.a != 1 for k in self.stickers) else max(1.0, s * self.devicePixelRatioF()))
+        painter.draw(g, self.stickers, 2.0)
         g.restore()
         if self.notice:
             g.setRenderHint(QPainter.RenderHint.Antialiasing)

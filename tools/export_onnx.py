@@ -29,13 +29,14 @@ from qts.infer import Predictor  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--ckpt", required=True)
 ap.add_argument("--out", required=True)
+ap.add_argument("--k", type=int, default=6, help="一次查几条")
 a = ap.parse_args()
-K, L, W, H = 6, 24, 640, 384
+K, L, W, H = a.k, 24, 640, 384
 out = Path(a.out)
 out.mkdir(parents=True, exist_ok=True)
 model, _ = _load_model(Path(a.ckpt))
 pred = Predictor(model, device="cpu", amp=False)
-words = ["Take this rusted key.", "Beyond the cellar door", "Cloudflare", "冒険の書", "LV 45", "Press [E] to interact"]
+words = ["Take this rusted key.", "Beyond the cellar door", "Cloudflare", "冒険の書", "LV 45", "Press [E] to interact"][:K]
 with torch.inference_mode():
     enc = pred._query_batch(words)
 n0 = enc["tok"].shape[2]

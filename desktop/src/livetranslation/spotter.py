@@ -32,6 +32,7 @@ def session(path: Path, prov: list[str], threads: int = 4) -> ort.InferenceSessi
     o = ort.SessionOptions()
     o.intra_op_num_threads = threads
     o.log_severity_level = 3
+    o.add_session_config_entry("session.intra_op.allow_spinning", "0")  # 不空转抢 CPU
     if "DmlExecutionProvider" in prov:  # DirectML 的硬性要求
         o.enable_mem_pattern = False
         o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL

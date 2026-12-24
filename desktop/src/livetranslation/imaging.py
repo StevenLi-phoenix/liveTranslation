@@ -21,6 +21,10 @@ class Frame:
     def size(self) -> tuple[int, int]:
         return self.image.shape[1], self.image.shape[0]
 
+    @property
+    def green(self) -> np.ndarray:
+        return self.image[..., 1]
+
     def sample(self, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         h, w = self.image.shape[:2]
         return self.image[np.clip(y.astype(np.intp), 0, h - 1), np.clip(x.astype(np.intp), 0, w - 1), :3]
@@ -40,22 +44,21 @@ def difference(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.abs(a - b).mean()) if a.size and a.size == b.size else 255.0
 
 
-def register(a: Frame, b: Frame, area: Rect, guess: Point) -> Point | None:
-    """前后两帧同一块区域的亚像素位移。先在 guess 附近搜，对不上再放大到 ±36 像素。
+def register(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Point | None:
+    """前后两帧（绿通道，近似亮度）同一块区域的亚像素位移。先在 guess 附近搜，对不上再放大到 ±36 像素。
     平坦、被遮挡或变了内容时返回 None。"""
-    w, h = a.size
+    h, w = a.shape
     for reach in (5, 36):
         gx, gy = round(guess[0]), round(guess[1])
         x0, x1 = max(int(area.x), 0, reach - gx), min(int(area.x1), w - 1, w - 1 - reach - gx)
         y0, y1 = max(int(area.y), 0, reach - gy), min(int(area.y1), h - 1, h - 1 - reach - gy)
         if x1 - x0 <= 24 or y1 - y0 <= 8:
             return None
-        # 绿通道近似亮度；大块隔行取样，但位移仍按整像素搜
-        patch = a.image[y0:y1, x0:x1, 1]
+        patch = a[y0:y1, x0:x1]
         energy = float(patch.var()) * patch.size
         if energy <= patch.size * 60:
             return None
-        window = b.image[y0 + gy - reach : y1 + gy + reach, x0 + gx - reach : x1 + gx + reach, 1]
+        window = b[y0 + gy - reach : y1 + gy + reach, x0 + gx - reach : x1 + gx + reach]
         cost = cv2.matchTemplate(window, patch, cv2.TM_SQDIFF)
         best, _, (i, j), _ = cv2.minMaxLoc(cost)
         if best * 4 >= energy or not (0 < i < cost.shape[1] - 1 and 0 < j < cost.shape[0] - 1):

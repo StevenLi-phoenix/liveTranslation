@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import math
 import os
+from collections import deque
 from dataclasses import replace
 
+import cv2
 import numpy as np
 
 from .core.geometry import Quad, Rect
@@ -12,9 +14,59 @@ from .core.layout import Line, Paragraph, paragraphs, strip_marker
 from .imaging import Frame, blank, fill, icon_edge, palette
 
 
+class _Seen:
+    """认过的行。图像没变就直接用上次的文字：认字占 OCR 耗时的大头，而屏幕上多数行一直没变。
+
+    只放行静止的行：移动文字的检测框每次差一两个像素，带来的差异比“120 变成 128”还大，分不开。"""
+
+    H = 24
+
+    def __init__(self, limit: int = 160) -> None:
+        self.items: deque[tuple[np.ndarray, str, float]] = deque(maxlen=limit)
+
+    def sign(self, crop: np.ndarray) -> np.ndarray:
+        w = max(8, round(crop.shape[1] / crop.shape[0] * self.H))
+        g = cv2.resize(crop[..., 1], (w, self.H), interpolation=cv2.INTER_AREA).astype(np.float32)
+        lo, hi = np.percentile(g, (2, 98))
+        return ((g - lo) / max(hi - lo, 12.0)).astype(np.float32)
+
+    def find(self, s: np.ndarray) -> tuple[str, float] | None:
+        for i, (k, text, score) in enumerate(self.items):
+            if abs(k.shape[1] - s.shape[1]) > max(2, 0.02 * s.shape[1]):
+                continue
+            k2 = k if k.shape == s.shape else cv2.resize(k, (s.shape[1], self.H))
+            padded = cv2.copyMakeBorder(s, 2, 2, 2, 2, cv2.BORDER_REPLICATE)
+            m = cv2.matchTemplate(padded, k2, cv2.TM_CCOEFF_NORMED)
+            _, v, _, (x, y) = cv2.minMaxLoc(m)
+            if v < 0.99:
+                continue
+            # 整行很像还不够：逐个字宽比，数字变了一位也要重认
+            d = np.abs(padded[y : y + self.H, x : x + s.shape[1]] - k2).mean(0)
+            n = self.H // 4
+            if np.convolve(d, np.ones(n) / n, "same").max() < 0.04:
+                if i:  # 常用的放前面
+                    del self.items[i]
+                    self.items.appendleft((k, text, score))
+                return text, score
+        return None
+
+    def add(self, s: np.ndarray, text: str, score: float) -> None:
+        self.items.appendleft((s, text, score))
+
+
+def _crop(image: np.ndarray, box: np.ndarray) -> np.ndarray:
+    w = max(8, round(max(np.linalg.norm(box[0] - box[1]), np.linalg.norm(box[2] - box[3]))))
+    h = max(8, round(max(np.linalg.norm(box[0] - box[3]), np.linalg.norm(box[1] - box[2]))))
+    m = cv2.getPerspectiveTransform(box.astype(np.float32), np.array([[0, 0], [w, 0], [w, h], [0, h]], np.float32))
+    return cv2.warpPerspective(image, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 class Reader:
     def __init__(self) -> None:
         from rapidocr import RapidOCR
+
+        self.seen = _Seen()
+        self.recognized = 0
 
         # 用 CPU：检测框尺寸每帧不同，显卡要反复重新编译，反而更慢，还和游戏抢显卡
         self.engine = RapidOCR(params={
@@ -22,10 +74,29 @@ class Reader:
             "EngineConfig.onnxruntime.intra_op_num_threads": max(2, min(6, (os.cpu_count() or 4) // 2)),
         })
 
+    def scan(self, image: np.ndarray) -> list[tuple[np.ndarray, str, float]]:
+        """检测整幅画面，只认没见过的行。"""
+        from rapidocr.ch_ppocr_rec.typings import TextRecInput
+
+        boxes = self.engine(image, use_det=True, use_cls=False, use_rec=False).boxes
+        boxes = [np.asarray(b, np.float32) for b in boxes] if boxes is not None else []
+        crops = [_crop(image, b) for b in boxes]
+        # 竖着的长条不是横排文字
+        keep = [i for i, c in enumerate(crops) if c.shape[0] < 1.5 * c.shape[1]]
+        signs = {i: self.seen.sign(crops[i]) for i in keep}
+        found = {i: self.seen.find(signs[i]) for i in keep}
+        todo = [i for i in keep if found[i] is None]
+        if todo:
+            r = self.engine._load_rec_model()(TextRecInput(img=[crops[i] for i in todo]))
+            for i, s, v in zip(todo, r.txts or (), r.scores or ()):
+                found[i] = (s, float(v))
+                self.seen.add(signs[i], s, float(v))
+        self.recognized = len(todo)
+        return [(boxes[i], *f) for i in keep if (f := found[i])]
+
     def read(self, f: Frame) -> list[Paragraph]:
-        r = self.engine(np.ascontiguousarray(f.image[..., :3]))
         lines: list[Line] = []
-        for box, s, score in zip(r.boxes if r.boxes is not None else [], r.txts or (), r.scores or ()):
+        for box, s, score in self.scan(np.ascontiguousarray(f.image[..., :3])):
             q = Quad(*((float(x), float(y)) for x, y in box))
             if score < 0.6 or not s.strip() or q.height < 9:
                 continue

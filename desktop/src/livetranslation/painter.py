@@ -28,6 +28,7 @@ def _lay(text: str, size: float, weight: int, width: float, align: str) -> tuple
     font = QFont(FAMILIES)
     font.setPixelSize(max(1, round(size)))
     font.setWeight(QFont.Weight(weight))
+    font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)  # 不对齐像素格，小字才平滑
     lay = QTextLayout(text.replace("\n", " "), font)
     opt = QTextOption({"trailing": Qt.AlignmentFlag.AlignRight, "center": Qt.AlignmentFlag.AlignHCenter}.get(align, Qt.AlignmentFlag.AlignLeft))
     opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)

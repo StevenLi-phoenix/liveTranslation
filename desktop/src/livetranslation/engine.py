@@ -78,6 +78,9 @@ class Engine:
             self.last_read_at = -10.0
             self.lost = False
             self.previous: Frame | None = None
+            self.trail: list[tuple[float, np.ndarray]] = []  # 识别期间的画面轨迹（只留绿通道）
+            self.trailing = False
+            self.read_done = -10.0
 
     @staticmethod
     def look(b: Block) -> Look:
@@ -86,7 +89,10 @@ class Engine:
         return b.info
 
     def _wanted(self, b: Block) -> bool:
-        return T.needs_translation(b.text, self.options.target)
+        return self._wanted_text(b.text)
+
+    def _wanted_text(self, s: str) -> bool:
+        return T.needs_translation(s, self.options.target)
 
     @staticmethod
     def _area(b: Block, t: float) -> Rect:
@@ -99,7 +105,8 @@ class Engine:
     def should_read(self, f: Frame) -> bool:
         """画面有变化才值得再读一次。"""
         with self.lock:
-            if f.time - self.last_read_at < 0.25:
+            # 慢机器上识别一次要一秒，读完歇一会儿，把 CPU 留给跟踪和游戏
+            if f.time - self.last_read_at < 0.25 or f.time - self.read_done < min(1.0, 0.5 * self.stats.ocr_ms / 1000):
                 return False
             if self.lost or not self.last_read.size or f.time - self.last_read_at > 3:
                 return True
@@ -109,22 +116,80 @@ class Engine:
     def read(self, f: Frame) -> list[Paragraph]:
         with self.lock:
             self.last_read_at, self.last_read, self.lost = f.time, self._global(f), False
+            self.trail, self.trailing = [(f.time, f.green.copy())], True
         t = time.perf_counter()
         p = self.reader.read(f)
+        self.read_done = f.time + time.perf_counter() - t
         self.stats.ocr += 1
         self.stats.ocr_ms = (time.perf_counter() - t) * 1000
         return p
 
-    def ingest(self, p: list[Paragraph], f: Frame) -> None:
+    def _follow(self, p: Paragraph, path: list[tuple[float, np.ndarray]], state: list, out: list) -> None:
+        """沿画面轨迹一步步配准，把识别那一刻的文字带到现在。state = [位移 x, y, 速度 x, y]，可以接着上次继续。"""
+        r = p.bounds
+        for (t0, a), (t1, b) in zip(path, path[1:]):
+            dt = max(t1 - t0, 1e-3)
+            d = register(a, b, Rect(r.x + state[0], r.y + state[1], r.w, r.h), (state[2] * dt, state[3] * dt))
+            out.append((t1, d))
+            if d:
+                state[:] = [state[0] + d[0], state[1] + d[1], d[0] / dt, d[1] / dt]
+
+    def _catch_up(self, ps: list[Paragraph], f: Frame) -> dict[int, list]:
+        """识别要零点几秒，慢机器上要一两秒，这段时间里字可能已经移走。返回每段文字从识别那一刻到现在的位移。"""
         with self.lock:
-            same = {b.id for b in self.tracker.blocks if b.visible and (l := self.look(b)).print.size and difference(f.fingerprint(self._area(b, f.time)), l.print) < 2}
-            self.tracker.ingest(p, f.time, f.size, same)
-            for b in self.tracker.blocks:
-                l = self.look(b)
-                if l.revision != b.revision or l.palette is None:
-                    l.palette, l.revision, l.print = palette(b.paragraph, f), b.revision, np.empty(0, np.int16)
-            if not self.spotter:
-                return
+            path = list(self.trail)
+            known = [(self._area(b, f.time), b.text) for b in self.tracker.blocks if b.visible]
+        fresh = [p for p in ps if self._wanted_text(p.text) and not any(T.similarity(p.text, s) > 0.9 and r.grow(p.line_height, p.line_height).contains(p.bounds.mid) for r, s in known)]
+        moves: dict[int, list] = {}
+        if len(path) < 2:
+            return moves
+        first, last = path[0][1], path[-1][1]
+        for p in fresh:
+            r = p.bounds.integral()
+            ys, xs = slice(max(0, int(r.y)), int(r.y1)), slice(max(0, int(r.x)), int(r.x1))
+            a, b = first[ys, xs][::2, ::4], last[ys, xs][::2, ::4]
+            if a.size and np.abs(a.astype(np.int16) - b).mean() < 2:
+                continue  # 没动过
+            moves[id(p)] = []
+            self._follow(p, path, [0.0, 0.0, 0.0, 0.0], moves[id(p)])
+        return moves
+
+    def ingest(self, p: list[Paragraph], f: Frame) -> None:
+        moves = self._catch_up(p, f)
+        with self.lock:
+            self._ingest(p, f, moves)
+
+    def _ingest(self, p: list[Paragraph], f: Frame, moves: dict[int, list]) -> None:
+        same = {b.id for b in self.tracker.blocks if b.visible and (l := self.look(b)).print.size and difference(f.fingerprint(self._area(b, f.time)), l.print) < 2}
+        self.tracker.ingest(p, f.time, f.size, same)
+        for b in self.tracker.blocks:
+            l = self.look(b)
+            if l.revision != b.revision or l.palette is None:
+                l.palette, l.revision, l.print = palette(b.paragraph, f), b.revision, np.empty(0, np.int16)
+        tail = [x for x in self.trail if x[0] > f.time]
+        for b in self.tracker.blocks:
+            if (steps := moves.get(id(b.paragraph))) is None or b.last_observed > f.time + 1e-6:
+                continue
+            # 上面那段计算期间又过了几帧，接着补到最新
+            done = steps[-1][0]
+            state = [sum(d[k] for _, d in steps if d) for k in (0, 1)] + [0.0, 0.0]
+            if len(steps) > 1 and steps[-1][1]:
+                dt = max(steps[-1][0] - steps[-2][0], 1e-3)
+                state[2:] = [v / dt for v in steps[-1][1]]
+            rest = [x for x in tail if x[0] >= done]
+            if self.previous and (not rest or self.previous.time > rest[-1][0]):
+                rest.append((self.previous.time, self.previous.green))
+            self._follow(b.paragraph, rest, state, steps)
+            for t, d in steps:
+                self.tracker.advance(b, d, t)
+            self.look(b).unsure = any(d is None for _, d in steps)
+        self.trail, self.trailing = [], False
+
+    def calibrate(self, f: Frame) -> None:
+        """在识别那一帧上量出每段文字的参考框。放在翻译请求之后，不耽误译文。"""
+        if not self.spotter:
+            return
+        with self.lock:
             items = [(b, q) for b in self.tracker.blocks if b.reference is None and b.visible and self._wanted(b) and (q := b.spot_query(self.spotter.length))]
             todo = [(i, r, [b.epoch for b, _ in i]) for i, r in self._tiles(items, f)]
         for i, region, epochs in todo[:4]:  # 太多就先管最先出现的，剩下的由下一次 OCR 补
@@ -140,6 +205,10 @@ class Engine:
         with self.lock:
             t0, prior = time.perf_counter(), self.previous
             self.previous = f
+            if self.trailing and f.time - self.trail[-1][0] >= 0.035:
+                self.trail.append((f.time, f.green.copy()))
+                if len(self.trail) > 48:  # 太长就隔一帧丢一帧，首尾保留
+                    self.trail[1:-1] = self.trail[2:-1:2]
             if prior is None or prior.size != f.size:
                 return
             for b in self.tracker.blocks:
@@ -149,7 +218,7 @@ class Engine:
                 if difference(f.fingerprint(area), prior.fingerprint(area)) <= 0.6:
                     self.tracker.advance(b, (0, 0), f.time)
                     continue
-                d = register(prior, f, area, l.velocity)
+                d = register(prior.green, f.green, area, l.velocity)
                 l.velocity = d or (0.0, 0.0)
                 l.unsure |= d is None
                 self.tracker.advance(b, d, f.time)

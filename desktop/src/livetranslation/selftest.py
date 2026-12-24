@@ -22,6 +22,8 @@ from .testsource import TABLE
 from .translator import Cache, Fake
 
 log = logging.getLogger(__name__)
+SHOTS = 8
+LEFTOVER = ("Dragon", "GUARD", "northern", "storm", "MERCHANT", "potions", "sunset", "New Game", "Settings", "Desktop")
 
 
 def self_command(*args: str) -> list[str]:
@@ -33,7 +35,7 @@ def grab(app: QApplication) -> np.ndarray:
     return np.frombuffer(q.constBits(), np.uint8).reshape(q.height(), q.bytesPerLine())[:, : q.width() * 4].reshape(q.height(), q.width(), 4).copy()
 
 
-def main(out: Path, seconds: float = 10) -> int:
+def main(out: Path, seconds: float = 12) -> int:
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     out.mkdir(parents=True, exist_ok=True)
@@ -45,6 +47,7 @@ def main(out: Path, seconds: float = 10) -> int:
     child = subprocess.Popen(self_command("--testsource"))
     session = Session(engine, plat)
     problems: list[str] = []
+    shots: list[np.ndarray] = []
     session.problem.connect(problems.append)
     state = {"start": 0.0, "painted": 0, "captured": 0}
 
@@ -67,7 +70,11 @@ def main(out: Path, seconds: float = 10) -> int:
             app.quit()
             return
         state.update(start=time.perf_counter(), painted=session.painted, captured=session.run.captured)
-        QTimer.singleShot(int(seconds * 1000), finish)
+        QTimer.singleShot(600, shoot)
+
+    def shoot() -> None:
+        shots.append(grab(app))
+        QTimer.singleShot(int(seconds * 1000 / SHOTS), shoot if len(shots) < SHOTS else finish)
 
     def finish() -> None:
         dt = time.perf_counter() - state["start"]
@@ -75,31 +82,23 @@ def main(out: Path, seconds: float = 10) -> int:
             report["capture_fps"] = round((session.run.captured - state["captured"]) / dt, 1)
             report["shown_fps"] = round((session.painted - state["painted"]) / dt, 1)
         s = engine.stats
-        report.update(ocr_ms=round(s.ocr_ms), qts_ms=round(s.spot_ms, 1), flow_ms=round(s.flow_ms, 1), qts_runs=s.spot)
+        report.update(ocr_ms=round(s.ocr_ms), qts_ms=round(s.spot_ms, 1), flow_ms=round(s.flow_ms, 1), ocr_runs=s.ocr, qts_runs=s.spot)
         report["blocks"] = {b.text: b.translation for b in engine.tracker.blocks if b.visible}
-        shots = []
-        for i in range(3):
-            app.processEvents()
-            im = grab(app)
-            QImage(im.data, im.shape[1], im.shape[0], im.strides[0], QImage.Format.Format_RGB32).save(str(out / f"screen{i}.png"))
-            shots.append(im)
-            end = time.perf_counter() + 0.4
-            while time.perf_counter() < end:
-                app.processEvents()
-                time.sleep(0.004)
         session.stop()
-        r = engine.reader.engine(shots[-1][..., :3].copy())
-        report["on_screen"] = list(r.txts or ())
         app.quit()
 
     QTimer.singleShot(1500, begin)
     app.exec()
     child.terminate()
-    seen = "".join(report.get("on_screen", []))
-    want = [v for v in TABLE.values() if v[:2] in seen]
-    report["translated_on_screen"] = f"{len(want)}/{len(TABLE)}"
-    report["problems"] = problems
-    ok = not problems and len(want) >= len(TABLE) - 2
+    # 逐张截屏认字：该有的译文有没有，不该露出来的原文露没露
+    good, left = [], []
+    for i, im in enumerate(shots):
+        QImage(im.data, im.shape[1], im.shape[0], im.strides[0], QImage.Format.Format_RGB32).save(str(out / f"screen{i}.png"))
+        seen = " ".join(x[1] for x in engine.reader.scan(im[..., :3].copy()))
+        good.append(sum(v[:2] in seen for v in TABLE.values()))
+        left.append(sum(k in seen for k in LEFTOVER))
+    report.update(translated=good, leftover=left, problems=problems)
+    ok = not problems and bool(shots) and sum(good) >= 0.8 * len(TABLE) * len(shots) and sum(left) <= 0.8 * len(shots)
     report["ok"] = ok
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("自检%s：%s", "通过" if ok else "未通过", json.dumps(report, ensure_ascii=False))

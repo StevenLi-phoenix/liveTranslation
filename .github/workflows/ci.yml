@@ -42,6 +42,10 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run pytest -q
       - run: uv run pyinstaller packaging/livetranslation.spec --noconfirm --log-level WARN
+      - name: 屏幕调到 1080p
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - name: 实机自检（Windows）
         if: runner.os == 'Windows'
         run: |

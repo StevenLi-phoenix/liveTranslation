@@ -81,6 +81,52 @@ def test_translates_and_follows(scene, parts):
     assert e.is_moving(t)
 
 
+def test_slow_ocr_catches_up(scene, parts):
+    """识别花了 1.3 秒，字早就移走了：译文一出来就该在现在的位置上，而不是识别那一刻的位置。"""
+    e = Engine(*parts, Fake(testsource.TABLE, 0), Cache(None))
+    f0 = scene(0.0)
+    e.flow(f0)
+    p = e.read(f0)
+    for i in range(1, 40):
+        e.flow(scene(i / 30))
+    e.ingest(p, f0)
+    e.translate_pending()
+    for i, head in enumerate(("Halt", "Fresh")):
+        b = next(b for b in e.tracker.blocks if b.text.startswith(head))
+        a0, a1 = testsource.dialogs(0.0)[i], testsource.dialogs(39 / 30)[i]
+        c, c0 = b.pose(39 / 30).pt(b.paragraph.rect.mid), b.paragraph.rect.mid
+        assert abs(c[0] - c0[0] - (a1[3] - a0[3])) < 3 and abs(c[1] - c0[1] - (a1[4] - a0[4])) < 3
+        assert b.is_moving(39 / 30)
+
+
+def test_unchanged_lines_are_not_recognized_again(scene, parts):
+    r = parts[0]
+    r.seen.items.clear()
+    a = r.scan(scene(0.0).image[..., :3].copy())
+    first = r.recognized
+    b = r.scan(scene(0.1).image[..., :3].copy())
+    assert first >= 9 and r.recognized <= first - 3, (first, r.recognized)  # 静止的菜单不再重认
+    menu = {"New Game", "Continue", "Settings", "Quit to Desktop"}
+    assert menu <= {x[1] for x in a} and menu <= {x[1] for x in b}
+
+
+def test_changed_digit_is_recognized_again():
+    import cv2
+
+    from livetranslation.reader import _Seen
+
+    def line(s: str) -> np.ndarray:
+        im = np.full((40, 420, 3), 30, np.uint8)
+        cv2.putText(im, s, (6, 29), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 240, 240), 2, cv2.LINE_AA)
+        return im
+
+    seen = _Seen()
+    seen.add(seen.sign(line("Health points 120 / 300")), "120", 1.0)
+    assert seen.find(seen.sign(line("Health points 120 / 300")))
+    assert not seen.find(seen.sign(line("Health points 128 / 300")))
+    assert not seen.find(seen.sign(line("Health points 121 / 300")))
+
+
 def test_text_that_disappears_is_removed(scene, parts):
     e = Engine(*parts, Fake(testsource.TABLE, 0), Cache(None))
     f = scene(0.0)
