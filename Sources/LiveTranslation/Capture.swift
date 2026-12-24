@@ -31,8 +31,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         let c = SCStreamConfiguration()
         c.width = Int(size.width * scale); c.height = Int(size.height * scale)
         c.pixelFormat = kCVPixelFormatType_32BGRA
-        c.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        c.showsCursor = false; c.ignoreShadowsSingleWindow = true; c.queueDepth = 4
+        c.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        c.showsCursor = false; c.ignoreShadowsSingleWindow = true; c.queueDepth = 6
         c.colorSpaceName = CGColorSpace.sRGB
         return c
     }

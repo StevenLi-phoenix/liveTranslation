@@ -10,7 +10,8 @@ final class Spotter {
     struct Meta: Decodable { let k, length, max_len, tok_dim: Int; let size: [Int] }
     struct Encoded { let tok: [Float], q: [Float], shape: QueryShape }
     let meta: Meta
-    private let net, encoder: MLModel
+    private var net: MLModel
+    private let encoder: MLModel
     private let glyphs: Data, codepoints: [UInt32]
     private var cache: [String: Encoded] = [:]
     private var canvas: CGContext
@@ -21,8 +22,8 @@ final class Spotter {
 
     init(models: URL) throws {
         meta = try JSONDecoder().decode(Meta.self, from: Data(contentsOf: models.appending(path: "meta.json")))
-        let c = MLModelConfiguration(); c.computeUnits = .cpuAndNeuralEngine
-        net = try MLModel(contentsOf: models.appending(path: "Spotter.mlmodelc"), configuration: c)
+        let url = models.appending(path: "Spotter.mlmodelc"), cold = !Warmth.done
+        net = try Self.load(url, cold ? .cpuAndGPU : .cpuAndNeuralEngine)
         let e = MLModelConfiguration(); e.computeUnits = .cpuOnly
         encoder = try MLModel(contentsOf: models.appending(path: "QueryEncoder.mlmodelc"), configuration: e)
         glyphs = try Data(contentsOf: models.appending(path: "glyphs.bin"), options: .mappedIfSafe)
@@ -37,6 +38,19 @@ final class Spotter {
         tok = try arr([1, K, L, meta.tok_dim as NSNumber]); q = try arr([1, K, meta.tok_dim as NSNumber])
         pad = try arr([1, K, L]); use = try arr([1, K, L]); pos = try arr([1, K, L, 4]); pw = try arr([1, K, L]); sw = try arr([1, K, L])
         feed = try MLDictionaryFeatureProvider(dictionary: ["image": image, "tok": tok, "q": q, "pad": pad, "use": use, "pos": pos, "pw": pw, "sw": sw])
+    }
+
+    private static func load(_ url: URL, _ units: MLComputeUnits) throws -> MLModel {
+        let c = MLModelConfiguration(); c.computeUnits = units
+        return try MLModel(contentsOf: url, configuration: c)
+    }
+    /// 神经引擎版首次加载要编译约 10 秒，GPU 版不到 1 秒。冷启动先用 GPU，这里编好再换上。
+    func upgrade(models: URL) async {
+        guard !Warmth.done else { return }
+        let t = now()
+        guard let m = try? await Task.detached(priority: .userInitiated, operation: { try Self.load(models.appending(path: "Spotter.mlmodelc"), .cpuAndNeuralEngine) }).value else { return }
+        lock.withLock { net = m }
+        log.info("QTS 已换到神经引擎，编译 \(Int((now() - t) * 1000)) ms")
     }
 
     private func glyph(_ u: UInt32) -> Int? {

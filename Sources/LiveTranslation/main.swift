@@ -22,6 +22,17 @@ if let input = value("--render") {
     dispatchMain()
 }
 
+if args.contains("--warm") {
+    // 打包后跑一次：让系统提前编译好模型，用户第一次打开就是热的
+    Task {
+        let t = now(), e = Engine(spotter: try? Spotter(models: Paths.models)), loaded = now() - t
+        await e.warmUp()
+        print(String(format: "启动 %.1fs｜", loaded) + e.warmth + String(format: "｜共 %.1fs", now() - t))
+        exit(0)
+    }
+    dispatchMain()
+}
+
 if let env = value("--store-key") {
     // 从环境变量存进钥匙串，值不经过命令行参数
     guard let k = ProcessInfo.processInfo.environment[env], !k.isEmpty else { print("环境变量 \(env) 为空"); exit(1) }

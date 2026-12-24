@@ -18,13 +18,15 @@ final class Engine: @unchecked Sendable {
     var onChange: (() -> Void)?
     private let lock = NSRecursiveLock(), reader = Reader(), offline = OfflineTranslator()
     static let cache = TranslationCache(url: Paths.support.appending(path: "cache.jsonl"))
-    private var context: [String] = [], lastRead: [UInt8] = [], lastReadAt = -10.0, lost = false
+    private var context: [String] = [], lastRead: [UInt8] = [], lastReadAt = -10.0, lost = false, previous: Frame?
 
     init(spotter: Spotter?) { self.spotter = spotter }
     private func look(_ b: Block) -> Look { if let l = b.userInfo as? Look { return l }; let l = Look(); b.userInfo = l; return l }
 
     /// 系统第一次为本程序装载 OCR 模型可能要几十秒，放在启动时做掉。
     func warmUp() async {
+        warmStarted = now()
+        async let upgraded: Void? = spotter?.upgrade(models: Paths.models)
         let t = now(), text = Paragraph(lines: [OCRLine("Press any key to start", CGRect(x: 40, y: 40, width: 420, height: 34))])
         guard let img = Painter.image(text.lines[0].text, text, Palette(background: SIMD3(0, 0, 0), foreground: SIMD3(255, 255, 255)), scale: 1) else { return }
         var pb: CVPixelBuffer?
@@ -42,9 +44,11 @@ final class Engine: @unchecked Sendable {
         let t2 = now()
         _ = await offline.translate(["Hello"], target: options.target)
         log.info("预热：OCR \(Int((t1 - t) * 1000)) ms（\(lines.map(\.text).joined(separator: "/"), privacy: .public)），QTS \(Int((t2 - t1) * 1000)) ms（\(spots.first?.count ?? 0) 处），离线翻译 \(Int((now() - t2) * 1000)) ms")
+        _ = await upgraded
+        if !lines.isEmpty { Warmth.done = true }
         warmth = String(format: "OCR %.1fs · QTS %.1fs（%d 处）· 离线翻译 %.1fs", t1 - t, t2 - t1, spots.first?.count ?? 0, now() - t2)
     }
-    private(set) var warmth = ""
+    private(set) var warmth = "", warmStarted = 0.0
 
     // MARK: 读
     /// 画面有变化才值得再读一次。
@@ -101,11 +105,14 @@ final class Engine: @unchecked Sendable {
         for b in tracker.blocks {
             let l = look(b), p = f.fingerprint(b.quad.bounds), d = difference(p, l.print)
             if l.print.isEmpty || d > 3 || !b.visible { dirty.append(b) }
+            else { b.hold(at: f.time) }
             if l.print.isEmpty { l.print = p }
         }
         guard let spotter else { lock.unlock(); return }
         var picked: [(Block, String)] = []
-        for b in dirty.sorted(by: { look($0).spotted < look($1).spotted }) where TextTools.needsTranslation(b.text, target: options.target) {
+        // 正在动的优先，每帧都量；剩下的名额轮流给静止的
+        let moving = Set(dirty.filter { $0.isMoving(at: f.time) }.map(\.id))
+        for b in dirty.sorted(by: { (moving.contains($0.id) ? 0 : 1, look($0).spotted) < (moving.contains($1.id) ? 0 : 1, look($1).spotted) }) where TextTools.needsTranslation(b.text, target: options.target) {
             if let q = b.spotQuery(maxLen: spotter.meta.length) { if picked.count < spotter.meta.k { picked.append((b, q)) } }
             else if difference(f.fingerprint(b.quad.bounds), look(b).print) > 25 { tracker.hide(b); lost = true }
         }
@@ -117,12 +124,18 @@ final class Engine: @unchecked Sendable {
             lock.withLock {
                 for ((b, _), s) in zip(picked, spots) {
                     let was = b.visible
-                    tracker.observe(b, spots: s, at: f.time)
+                    let area = b.quad.bounds, prior = previous
+                    tracker.observe(b, spots: s, at: f.time) { guess in
+                        // 上一次观测必须正好是上一帧，否则位移对不上
+                        guard let prior, prior.size == f.size, b.lastObserved == prior.time else { return nil }
+                        return register(prior, f, area, around: guess)
+                    }
                     if was, !b.visible { lost = true }
                     let l = look(b)
                     l.spotted = f.time
                     if b.visible { l.print = f.fingerprint(b.quad.bounds) }
                 }
+                previous = f
                 stats.spot += 1; stats.spotMs = spotter.lastMs
             }
         } catch { log.error("QTS 失败：\(error.localizedDescription, privacy: .public)") }
@@ -164,6 +177,8 @@ final class Engine: @unchecked Sendable {
     }
 
     // MARK: 贴
+    /// 有译文的文字正在移动：该切到同步显示。
+    func isMoving(at t: Double) -> Bool { lock.withLock { tracker.blocks.contains { $0.visible && $0.translation != nil && $0.isMoving(at: t) } } }
     func stickers(scale: CGFloat, at time: Double, known: Double = .infinity) -> [Sticker] {
         lock.withLock {
             tracker.blocks.compactMap { b -> Sticker? in
@@ -172,9 +187,9 @@ final class Engine: @unchecked Sendable {
                 guard let c = l.palette else { return nil }
                 let k = "\(t)|\(b.paragraph.rect)|\(b.revision)|\(scale)"
                 if l.imageKey != k { l.image = Painter.image(t, b.paragraph, c, scale: scale); l.imageKey = k }
-                return l.image.map { Sticker(id: b.id, image: $0, box: Painter.box(b.paragraph), transform: b.predicted(at: time, known: known)) }
+                return l.image.map { Sticker(id: b.id, image: $0, box: Painter.box(b.paragraph), transform: b.pose(at: time, known: known)) }
             }
         }
     }
-    func reset() { lock.withLock { tracker.reset(); context = []; lastRead = []; lastReadAt = -10 } }
+    func reset() { lock.withLock { tracker.reset(); context = []; lastRead = []; lastReadAt = -10; previous = nil } }
 }

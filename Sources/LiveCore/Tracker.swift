@@ -14,6 +14,7 @@ public final class Block {
     public internal(set) var refined = false
     var stable = true, requested = -1
     var reference: Quad?, ocrMisses = 0, spotMisses = 0
+    var locked = false  // 当前位置来自 QTS 实测，而不是推算
     var history: [(t: Double, m: Similarity)] = []
     public var userInfo: Any?
 
@@ -22,6 +23,7 @@ public final class Block {
         transform = paragraph.pose
         history = [(t, transform)]
     }
+    public var lastObserved: Double { history.last?.t ?? -1 }
     public var quad: Quad { transform.apply(Quad(paragraph.rect)) }
     public var lineHeight: CGFloat { paragraph.lineHeight * transform.scale }
     /// 最长的一行最不容易误匹配。
@@ -29,20 +31,40 @@ public final class Block {
         paragraph.lines.max { $0.text.count < $1.text.count }.flatMap { TextTools.spotQuery($0.text, maxLen: maxLen) }
     }
     func transform(at t: Double) -> Similarity { history.last { $0.t <= t + 1e-6 }?.m ?? history.first?.m ?? transform }
-    /// 画面从抓到显示要几十毫秒。按最近的速度把位置推到 t 时刻，译文才不会拖在后面。
-    /// known：只用这个时刻之前的观测（评测时模拟延迟用）。
-    public func predicted(at t: Double, known: Double = .infinity) -> Similarity {
+    /// t 时刻的姿态。这一帧量过就直接用，否则在两侧观测之间插值（同步显示走这条，没有猜测成分）；
+    /// t 晚于最后一次观测时按最近的平均速度外推。known：只用这个时刻之前的观测（评测时模拟延迟）。
+    public func pose(at t: Double, known: Double = .infinity) -> Similarity {
         let h = history.filter { $0.t <= known }
-        guard let last = h.last, let first = h.last(where: { last.t - $0.t >= 0.06 }), last.t - first.t < 0.25 else { return h.last?.m ?? transform }
-        let ahead = min(t - last.t, 0.12), span = last.t - first.t
-        guard ahead > 0, t - last.t < 0.3 else { return last.m }
-        let c = paragraph.rect.mid, p0 = first.m.apply(c), p1 = last.m.apply(c)
-        guard distance(p0, p1) > 0.1 * lineHeight else { return last.m }
-        var m = last.m
-        m.tx += (p1.x - p0.x) / span * ahead
-        m.ty += (p1.y - p0.y) / span * ahead
-        return m
+        guard let last = h.last else { return transform }
+        let c = paragraph.rect.mid
+        if t < last.t {
+            guard t > h[0].t else { return h[0].m }
+            // 这一帧本身量过就用它自己的值：源画面可能一顿一顿，按时间平滑反而对不上
+            let k = h.firstIndex { $0.t >= t }!
+            return abs(h[k].t - t) < 1e-6 ? h[k].m : Self.fit([h[k - 1], h[k]], c, t)
+        }
+        let recent = h.filter { last.t - $0.t <= 0.2 }
+        guard recent.count >= 3, last.t - recent[0].t >= 0.06, t - last.t < 0.3, distance(recent[0].m.apply(c), last.m.apply(c)) > 0.15 * lineHeight else { return last.m }
+        return Self.fit(recent, c, min(t, last.t + 0.12))
     }
+    /// 对中心点、尺寸、角度分别做一次线性回归，取 t 处的值。
+    private static func fit(_ h: [(t: Double, m: Similarity)], _ c: CGPoint, _ t: Double) -> Similarity {
+        let n = Double(h.count), mt = h.reduce(0) { $0 + $1.t } / n, vt = h.reduce(0) { $0 + ($1.t - mt) * ($1.t - mt) }
+        func line(_ f: (Similarity) -> CGFloat) -> CGFloat {
+            let mean = h.reduce(0) { $0 + f($1.m) } / n
+            return vt < 1e-9 ? mean : mean + h.reduce(0) { $0 + ($1.t - mt) * (f($1.m) - mean) } / vt * (t - mt)
+        }
+        let a = line(\.a), b = line(\.b), x = line { $0.apply(c).x }, y = line { $0.apply(c).y }
+        return Similarity(a: a, b: b, tx: x - a * c.x + b * c.y, ty: y - b * c.x - a * c.y)
+    }
+    /// 最近 0.25 秒内是否真的在动。
+    public func isMoving(at t: Double) -> Bool {
+        let h = history.filter { t - $0.t <= 0.25 }, c = paragraph.rect.mid
+        guard let f = h.first, let l = h.last, h.count >= 2 else { return false }
+        return distance(f.m.apply(c), l.m.apply(c)) > max(0.12 * lineHeight, 2)
+    }
+    /// 像素没变，说明 t 时刻它还在原处。没有这一笔，刚起步时插值会提前移动。
+    public func hold(at t: Double) { move(transform, t) }
     func move(_ m: Similarity, _ t: Double) {
         transform = m
         history.append((t, m))
@@ -111,7 +133,7 @@ public final class Tracker {
             b.paragraph = p
             b.transform = moved
             b.history = [(t0, start), (latest, moved)]
-            b.reference = nil
+            b.reference = nil; b.locked = false
         }
         if changed {
             b.text = new
@@ -132,14 +154,15 @@ public final class Tracker {
     public func needsCalibration(_ b: Block) -> Bool { b.reference == nil }
 
     /// QTS 在 t 时刻看到（或没看到）这段文字。
-    public func observe(_ b: Block, spots: [Spot], at t: Double) {
+    /// refine：给出 QTS 估计的中心位移（相对上一次观测），返回像素配准得到的精确位移；配不上返回 nil。
+    public func observe(_ b: Block, spots: [Spot], at t: Double, refine: ((CGPoint) -> CGPoint?)? = nil) {
         let base = b.transform
         let expected = b.reference.map { base.apply($0) } ?? base.apply(Quad(b.paragraph.lines.max { $0.text.count < $1.text.count }!.rect))
         let reach = max(8 * b.lineHeight, 160)
         // 有参考时比中心；没有参考时查询可能只覆盖行首，比左上角
         func off(_ q: Quad) -> CGFloat { b.reference == nil ? distance(q.tl, expected.tl) : distance(q.center, expected.center) }
         guard let best = spots.filter({ off($0.quad) < reach }).min(by: { off($0.quad) < off($1.quad) }) else {
-            b.spotMisses += 1
+            b.spotMisses += 1; b.locked = false
             if b.spotMisses >= Self.spotMissLimit { b.visible = false }
             return
         }
@@ -149,11 +172,24 @@ public final class Tracker {
         guard m.scale > 0.4, m.scale < 2.5 else { return }
         let h = b.lineHeight, moved = distance(m.apply(ref.center), expected.center)
         let ds = abs(m.scale / base.scale - 1), da = abs(m.angle - base.angle)
-        if ds < 0.03 && da < 0.015 {  // 尺寸和角度没真变：沿用旧值，只取平移，字号就不会呼吸
-            if moved < 0.08 * h { b.history.append((t, base)); return }
-            let c = CGPoint(x: base.a * ref.center.x - base.b * ref.center.y, y: base.b * ref.center.x + base.a * ref.center.y)
-            m = Similarity(a: base.a, b: base.b, tx: best.quad.center.x - c.x, ty: best.quad.center.y - c.y)
+        // 静止的字钉死，不跟着检测噪声晃
+        if moved < 0.08 * h, ds < 0.03, da < 0.015, !b.isMoving(at: t) { b.hold(at: t); return }
+        // 位置直接用这一帧的测量值，保证和画面对得上。
+        // 尺寸和角度的噪声会让字号“呼吸”：偏差小时慢慢靠拢，偏差大（真的在缩放、旋转）时立即跟上。
+        let k = min(1, max(0.08, max(ds / 0.05, da / 0.03)))
+        let scale = base.scale + (m.scale - base.scale) * k, angle = base.angle + (m.angle - base.angle) * k
+        let a = scale * cos(angle), sn = scale * sin(angle), c = ref.center
+        var q = best.quad.center
+        // 像素配准逐帧极稳但会慢慢漂，QTS 不漂但每帧有约半像素噪声：以配准为主，每帧向 QTS 靠拢一点
+        let from = expected.center
+        if b.locked, let d = refine?(CGPoint(x: q.x - from.x, y: q.y - from.y)) {
+            let p = CGPoint(x: from.x + d.x, y: from.y + d.y), gap = distance(p, q), limit = max(0.15 * h, 3)
+            // 差得越多越相信 QTS，超过上限直接对准
+            let g = min(1, max(0.1, (gap / limit) * (gap / limit)))
+            q = CGPoint(x: p.x + (q.x - p.x) * g, y: p.y + (q.y - p.y) * g)
         }
+        b.locked = true
+        m = Similarity(a: a, b: sn, tx: q.x - a * c.x + sn * c.y, ty: q.y - sn * c.x - a * c.y)
         b.move(m, t)
     }
 

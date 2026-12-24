@@ -26,4 +26,6 @@ P
 ID="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/^ *1\)/{print $2}')}"
 codesign --force --options runtime --sign "${ID:--}" "$APP"
 codesign --verify --strict "$APP"
+echo "预热识别模型（本机首次约 30 秒）"
+"$APP/Contents/MacOS/LiveTranslation" --warm
 echo "$PWD/$APP"

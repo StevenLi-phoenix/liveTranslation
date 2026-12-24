@@ -36,6 +36,7 @@ import SwiftUI
     var llm = UserDefaults.standard.string(forKey: "llmModel") ?? "" { didSet { UserDefaults.standard.set(llm, forKey: "llmModel"); push() } }
     var refine = UserDefaults.standard.object(forKey: "refine") as? Bool ?? true { didSet { UserDefaults.standard.set(refine, forKey: "refine"); push() } }
     var glossary = UserDefaults.standard.string(forKey: "glossary") ?? "" { didSet { UserDefaults.standard.set(glossary, forKey: "glossary"); push() } }
+    var sync = UserDefaults.standard.object(forKey: "sync") as? Bool ?? true { didSet { UserDefaults.standard.set(sync, forKey: "sync"); session.syncEnabled = sync } }
     var key = Keychain.read()
     @ObservationIgnored let engine: Engine
     @ObservationIgnored lazy var session = Session(engine: engine)
@@ -63,6 +64,7 @@ import SwiftUI
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { problem = "需要屏幕录制权限"; onState?(); return }
         problem = nil
         session.onError = { [weak self] in self?.problem = $0; self?.onState?() }
+        session.syncEnabled = sync
         session.start(pid: pid); running = true; onState?()
     }
 }
@@ -74,6 +76,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Picker("译成", selection: $model.target) { ForEach(Self.targets, id: \.0) { Text($0.1).tag($0.0) } }
+            Section { Toggle("移动文字防抖", isOn: $model.sync) } footer: { Text("文字移动时画面延后约 0.1 秒，译文与画面同步。动作游戏可关闭。") }
             Section {
                 Toggle("AI 精修", isOn: $model.refine)
                 if model.refine {
@@ -85,7 +88,7 @@ struct SettingsView: View {
             } footer: { if model.refine { Text("屏幕上的文字会发送到该接口。关闭后全部在本机翻译。") } }
             Section("固定译法") { TextEditor(text: $model.glossary).font(.body.monospaced()).frame(height: 90) .overlay(alignment: .topLeading) { if model.glossary.isEmpty { Text("Eve = 伊芙").foregroundStyle(.tertiary).padding(.leading, 5).allowsHitTesting(false) } } }
             Section { LabeledContent("译文缓存", value: "\(Engine.cache.count) 条"); Button("清空缓存") { Engine.cache.clear() } }
-        }.formStyle(.grouped).frame(width: 420, height: 520)
+        }.formStyle(.grouped).frame(width: 420, height: 600)
     }
 }
 

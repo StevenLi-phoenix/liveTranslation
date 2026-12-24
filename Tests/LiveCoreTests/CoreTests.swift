@@ -72,9 +72,23 @@ let screen = CGSize(width: 1280, height: 720)
         t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
         let b = t.blocks[0]
         for i in 0...5 { t.observe(b, spots: [Spot(quad: Quad(moved(Double(i) * 10).rect), score: 1)], at: 0.01 + Double(i) / 30) }
-        let x = b.predicted(at: 0.01 + 7.0 / 30).apply(CGPoint(x: 100, y: 100)).x  // 速度 300 px/s，再过两帧应到 +70
-        #expect(abs(x - 170) < 1)
-        #expect(b.predicted(at: 5) == b.transform)  // 很久没有新观测就不外推
+        let x = b.pose(at: 0.01 + 7.0 / 30).apply(CGPoint(x: 100, y: 100)).x  // 速度 300 px/s，再过两帧应到 +70
+        #expect(abs(x - 170) < 4)
+        #expect(abs(b.pose(at: 0.01 + 2.5 / 30).apply(CGPoint(x: 100, y: 100)).x - 125) < 0.5 && b.isMoving(at: 0.2))  // 两次观测之间走插值
+        #expect(b.pose(at: 5) == b.transform && !b.isMoving(at: 5))  // 很久没有新观测就不外推
+    }
+    @Test func registrationSuppressesSpotterNoise() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        let b = t.blocks[0], noise = [0.8, -0.9, 0.7, -0.6, 0.9, -0.8, 0.5, -0.7]
+        t.observe(b, spots: [Spot(quad: Quad(hello.rect), score: 1)], at: 0.01)
+        var worst = 0.0
+        for i in 1...40 {
+            let truth = Double(i) * 5
+            t.observe(b, spots: [Spot(quad: Quad(moved(truth + noise[i % 8]).rect), score: 1)], at: 0.01 + Double(i) / 30) { _ in CGPoint(x: 5, y: 0) }
+            worst = max(worst, abs(b.quad.tl.x - 100 - truth))
+        }
+        #expect(worst < 0.4)
     }
     @Test func disappearsWhenSpotterLosesIt() {
         let t = Tracker()

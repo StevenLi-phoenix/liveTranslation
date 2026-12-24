@@ -22,9 +22,28 @@ enum Render {
         let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: W, kCVPixelBufferHeightKey as String: H, kCVPixelBufferCGImageCompatibilityKey as String: true, kCVPixelBufferCGBitmapContextCompatibilityKey as String: true]
         let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: win, sourcePixelBufferAttributes: attrs)
         writer.add(win); writer.startWriting(); writer.startSession(atSourceTime: .zero)
-        var pending: (Frame, [Paragraph], Double)?, n = 0, spotMs = [Double](), ocrMs = [Double](), lastSpot = 0, rows: [[String: Any]] = []
+        var pending: (Frame, [Paragraph], Double)?, n = 0, spotMs = [Double](), ocrMs = [Double](), lastSpot = 0, rows: [[String: Any]] = [], held: [(CVPixelBuffer, Double)] = []
+        let delay = latency > 0 ? 0 : Session.delay
         func context(_ b: CVPixelBuffer) -> CGContext {
             CGContext(data: CVPixelBufferGetBaseAddress(b), width: W, height: H, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        }
+        var written = 0
+        func emit(_ b: CVPixelBuffer, _ t: Double, known: Double) async throws {
+            rows.append(["t": t, "blocks": engine.tracker.blocks.filter { $0.visible && $0.translation != nil }.map { b in let q = b.pose(at: t, known: known).apply(Quad(b.paragraph.rect)).center; return ["text": b.text, "x": q.x, "y": q.y] as [String: Any] }])
+            CVPixelBufferLockBaseAddress(b, [])
+            let g = context(b)
+            g.translateBy(x: 0, y: CGFloat(H)); g.scaleBy(x: 1, y: -1)
+            for s in engine.stickers(scale: 2, at: t, known: known) {
+                g.saveGState()
+                g.concatenate(CGAffineTransform(a: s.transform.a, b: s.transform.b, c: -s.transform.b, d: s.transform.a, tx: s.transform.tx, ty: s.transform.ty))
+                g.translateBy(x: s.box.minX, y: s.box.maxY); g.scaleBy(x: 1, y: -1)
+                g.draw(s.image, in: CGRect(origin: .zero, size: s.box.size))
+                g.restoreGState()
+            }
+            CVPixelBufferUnlockBaseAddress(b, [])
+            while !win.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            ad.append(b, withPresentationTime: CMTime(value: CMTimeValue(written), timescale: CMTimeScale(fps)))
+            written += 1
         }
         while let sb = out.copyNextSampleBuffer(), let src = CMSampleBufferGetImageBuffer(sb) {
             let t = CMSampleBufferGetPresentationTimeStamp(sb).seconds - start
@@ -40,21 +59,12 @@ enum Render {
             if pending == nil, engine.shouldRead(f) { let p = await engine.read(f); ocrMs.append(engine.stats.ocrMs); pending = (f, p, t + engine.stats.ocrMs / 1000) }
             engine.track(f)
             if engine.stats.spot != lastSpot { lastSpot = engine.stats.spot; spotMs.append(engine.stats.spotMs) }
-            rows.append(["t": t, "blocks": engine.tracker.blocks.filter { $0.visible && $0.translation != nil }.map { b in let q = b.predicted(at: t, known: t - latency).apply(Quad(b.paragraph.rect)).center; return ["text": b.text, "x": q.x, "y": q.y] as [String: Any] }])
-            let g = context(b!)
-            g.translateBy(x: 0, y: CGFloat(H)); g.scaleBy(x: 1, y: -1)
-            for s in engine.stickers(scale: 2, at: t, known: t - latency) {
-                g.saveGState()
-                g.concatenate(CGAffineTransform(a: s.transform.a, b: s.transform.b, c: -s.transform.b, d: s.transform.a, tx: s.transform.tx, ty: s.transform.ty))
-                g.translateBy(x: s.box.minX, y: s.box.maxY); g.scaleBy(x: 1, y: -1)
-                g.draw(s.image, in: CGRect(origin: .zero, size: s.box.size))
-                g.restoreGState()
-            }
             CVPixelBufferUnlockBaseAddress(b!, [])
-            while !win.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
-            ad.append(b!, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: CMTimeScale(fps)))
+            held.append((b!, t))
+            while let (b, at) = held.first, at <= t - delay + 1e-6 { held.removeFirst(); try await emit(b, at, known: latency > 0 ? t - latency : .infinity) }
             n += 1
         }
+        for (b, at) in held { try await emit(b, at, known: .infinity) }
         if let dump { try JSONSerialization.data(withJSONObject: rows).write(to: dump) }
         win.markAsFinished(); await writer.finishWriting()
         func mid(_ v: [Double]) -> Int { v.isEmpty ? 0 : Int(v.sorted()[v.count / 2]) }
