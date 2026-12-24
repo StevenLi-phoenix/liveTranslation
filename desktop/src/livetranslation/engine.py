@@ -18,10 +18,11 @@ from .core.tracker import Block, Tracker
 from .imaging import Frame, Look, Palette, difference, palette, register_turn
 from .reader import Reader
 from .spotter import Spotter
-from .translator import Cache
+from .translator import Cache, Unserved
 
 log = logging.getLogger(__name__)
 LOST = 0.3  # 连续这么久跟不上就撤下译文
+RETRY = 3.0, 60.0  # 翻译失败后隔多久再试，每次翻倍，最多隔多久
 
 
 @dataclass
@@ -104,6 +105,7 @@ class Engine:
             self.trailing = False
             self.trail_step = 0.035
             self.read_done = -10.0
+            self.retry_at, self.failures, self.failed = 0.0, 0, None
 
     @staticmethod
     def look(b: Block) -> State:
@@ -408,18 +410,36 @@ class Engine:
         self.on_change()
         if not rest or not tr.config.ready:
             return
+        if tr.config == self.failed and time.perf_counter() < self.retry_at:  # 换了接口或 Key 就不用等
+            self._put_back(tracker, rest)
+            return
         try:
             res = tr.translate([j[2] for j in rest], ctx, opt.target, opt.app, opt.glossary)
-            self.stats.error = None
+            self.stats.error, self.failures, self.failed = None, 0, None
         except Exception as e:  # noqa: BLE001 - 网络、额度、格式问题都只影响这一批，画面继续
-            log.error("翻译失败：%s", e)
             self.stats.error = f"{e}" if isinstance(e, RuntimeError) else "连不上翻译服务"
+            if not isinstance(e, Unserved):  # 读超时、内容不对：可能已经计费，不自动重发
+                log.error("翻译失败：%s，%d 条不再重试", e or type(e).__name__, len(rest))
+                return
+            wait = min(RETRY[1], RETRY[0] * 2 ** min(self.failures, 10))
+            log.error("翻译失败：%s，%d 条 %.0f 秒后再试", e, len(rest), wait)
+            self.retry_at, self.failures, self.failed = time.perf_counter() + wait, self.failures + 1, tr.config
+            self._put_back(tracker, rest)
             return
         for j, s in zip(rest, res):
             if s:
                 self._apply(tracker, j, s)
                 self.cache.set(prompt.cache_key(j[2], engine, opt.target, opt.glossary), s)
         self.on_change()
+
+    def _put_back(self, tracker: Tracker, jobs: list[tuple[int, int, str]]) -> None:
+        with self.lock:
+            if tracker is not self.tracker:
+                return
+            for i, revision, _ in jobs:
+                tracker.retry(i, revision)
+            texts = {j[2] for j in jobs}
+            self.context = [c for c in self.context if c[1] or c[0] not in texts]  # 重试时会再加进来
 
     def _apply(self, tracker: Tracker, j: tuple[int, int, str], s: str) -> None:
         with self.lock:
