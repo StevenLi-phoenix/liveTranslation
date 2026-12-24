@@ -15,7 +15,7 @@ if let input = value("--render") {
     Task {
         do {
             try await Render.run(input: URL(filePath: input), output: URL(filePath: value("--out") ?? "out.mp4"), start: Double(value("--start") ?? "0")!, duration: Double(value("--duration") ?? "10")!,
-                                 crop: c.count == 4 ? CGRect(x: c[0], y: c[1], width: c[2], height: c[3]) : nil, options: opt, fps: Double(value("--fps") ?? "30")!, dump: value("--dump").map { URL(filePath: $0) })
+                                 crop: c.count == 4 ? CGRect(x: c[0], y: c[1], width: c[2], height: c[3]) : nil, options: opt, fps: Double(value("--fps") ?? "30")!, dump: value("--dump").map { URL(filePath: $0) }, latency: Double(value("--latency") ?? "0")!)
             exit(0)
         } catch { print("失败：\(error)"); exit(1) }
     }

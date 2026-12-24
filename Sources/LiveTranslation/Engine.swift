@@ -164,15 +164,15 @@ final class Engine: @unchecked Sendable {
     }
 
     // MARK: 贴
-    func stickers(scale: CGFloat) -> [Sticker] {
+    func stickers(scale: CGFloat, at time: Double, known: Double = .infinity) -> [Sticker] {
         lock.withLock {
-            tracker.blocks.compactMap { b in
+            tracker.blocks.compactMap { b -> Sticker? in
                 guard b.visible, let t = b.translation, t != b.text else { return nil }
                 let l = look(b)
                 guard let c = l.palette else { return nil }
                 let k = "\(t)|\(b.paragraph.rect)|\(b.revision)|\(scale)"
                 if l.imageKey != k { l.image = Painter.image(t, b.paragraph, c, scale: scale); l.imageKey = k }
-                return l.image.map { Sticker(id: b.id, image: $0, box: Painter.box(b.paragraph), transform: b.transform) }
+                return l.image.map { Sticker(id: b.id, image: $0, box: Painter.box(b.paragraph), transform: b.predicted(at: time, known: known)) }
             }
         }
     }

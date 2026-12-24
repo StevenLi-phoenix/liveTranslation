@@ -5,7 +5,7 @@ import LiveCore
 
 /// 离线模式：视频进，贴好译文的视频出。时间轴按视频时间走，OCR 结果照真实延迟迟到，和实时效果一致。
 enum Render {
-    static func run(input: URL, output: URL, start: Double, duration: Double, crop: CGRect?, options: Engine.Options, fps: Double, dump: URL?) async throws {
+    static func run(input: URL, output: URL, start: Double, duration: Double, crop: CGRect?, options: Engine.Options, fps: Double, dump: URL?, latency: Double) async throws {
         let engine = Engine(spotter: try Spotter(models: Paths.models))
         engine.options = options
         await engine.warmUp()
@@ -40,10 +40,10 @@ enum Render {
             if pending == nil, engine.shouldRead(f) { let p = await engine.read(f); ocrMs.append(engine.stats.ocrMs); pending = (f, p, t + engine.stats.ocrMs / 1000) }
             engine.track(f)
             if engine.stats.spot != lastSpot { lastSpot = engine.stats.spot; spotMs.append(engine.stats.spotMs) }
-            rows.append(["t": t, "blocks": engine.tracker.blocks.filter { $0.visible && $0.translation != nil }.map { ["text": $0.text, "x": $0.quad.center.x, "y": $0.quad.center.y] as [String: Any] }])
+            rows.append(["t": t, "blocks": engine.tracker.blocks.filter { $0.visible && $0.translation != nil }.map { b in let q = b.predicted(at: t, known: t - latency).apply(Quad(b.paragraph.rect)).center; return ["text": b.text, "x": q.x, "y": q.y] as [String: Any] }])
             let g = context(b!)
             g.translateBy(x: 0, y: CGFloat(H)); g.scaleBy(x: 1, y: -1)
-            for s in engine.stickers(scale: 2) {
+            for s in engine.stickers(scale: 2, at: t, known: t - latency) {
                 g.saveGState()
                 g.concatenate(CGAffineTransform(a: s.transform.a, b: s.transform.b, c: -s.transform.b, d: s.transform.a, tx: s.transform.tx, ty: s.transform.ty))
                 g.translateBy(x: s.box.minX, y: s.box.maxY); g.scaleBy(x: 1, y: -1)

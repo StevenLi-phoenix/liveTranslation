@@ -58,12 +58,12 @@ import SwiftUI
             return p.count == 2 && !p[0].isEmpty ? (p[0], p[1]) : nil
         }, uniquingKeysWith: { $1 })
     }
-    func toggle() {
+    func toggle(pid: pid_t? = nil) {
         if running { session.stop(); running = false; onState?(); return }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else { problem = "需要屏幕录制权限"; onState?(); return }
         problem = nil
         session.onError = { [weak self] in self?.problem = $0; self?.onState?() }
-        session.start(); running = true; onState?()
+        session.start(pid: pid); running = true; onState?()
     }
 }
 
@@ -100,7 +100,7 @@ struct SettingsView: View {
         icon()
         HotKeys.shared.add(kVK_ANSI_T, optionKey | shiftKey) { [weak self] down in if down { self?.model.toggle() } }
         HotKeys.shared.add(kVK_ANSI_Grave, optionKey) { [weak self] down in self?.model.session.peek(down) }
-        if CommandLine.arguments.contains("--start") { model.toggle() }
+        if let i = CommandLine.arguments.firstIndex(of: "--start-pid"), i + 1 < CommandLine.arguments.count, let p = pid_t(CommandLine.arguments[i + 1]) { model.toggle(pid: p) }  // 自动化测试用：只认这个进程
         if CommandLine.arguments.contains("--settings") { settings() }
     }
     private func icon() {

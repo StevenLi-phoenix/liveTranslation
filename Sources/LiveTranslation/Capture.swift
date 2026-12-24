@@ -6,7 +6,10 @@ struct Target: Equatable { let id: CGWindowID, pid: pid_t, app: String, frame: C
 
 enum Windows {
     /// 最前面那个普通窗口（跳过自己、菜单栏、小浮窗）。坐标原点在主屏左上角。
-    static func front() -> Target? { list(.optionOnScreenOnly).first { $0.pid != getpid() && $0.frame.width > 200 && $0.frame.height > 150 && $0.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier } }
+    static func front(of pid: pid_t? = nil) -> Target? {
+        guard let app = NSWorkspace.shared.frontmostApplication?.processIdentifier, app != getpid(), pid == nil || pid == app else { return nil }
+        return list(.optionOnScreenOnly).first { $0.pid == app && $0.frame.width > 200 && $0.frame.height > 150 }
+    }
     static func find(_ id: CGWindowID) -> Target? { list([.optionIncludingWindow], id).first }
     private static func list(_ o: CGWindowListOption, _ id: CGWindowID = kCGNullWindowID) -> [Target] {
         (CGWindowListCopyWindowInfo([o, .excludeDesktopElements], id) as? [[String: Any]] ?? []).compactMap { w in
@@ -48,7 +51,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
         guard type == .screen, let i = CMSampleBufferGetImageBuffer(b),
               let a = (CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let st = a[.status] as? Int, st == SCFrameStatus.complete.rawValue else { return }
-        onFrame?(Frame(buffer: i, time: now()))
+        onFrame?(Frame(buffer: i, time: CMSampleBufferGetPresentationTimeStamp(b).seconds))
     }
     func stream(_ s: SCStream, didStopWithError e: Error) { onStop?(e) }
 }

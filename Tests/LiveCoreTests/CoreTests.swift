@@ -67,6 +67,15 @@ let screen = CGSize(width: 1280, height: 720)
         t.ingest(Layout.paragraphs([moved(50)]), capturedAt: 0.1, frame: screen)  // 0.1 时刻的画面，现在才识别完
         #expect(t.blocks.count == 1 && abs(t.blocks[0].quad.tl.x - 220) < 1)
     }
+    @Test func extrapolatesMotionButNotStillText() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        let b = t.blocks[0]
+        for i in 0...5 { t.observe(b, spots: [Spot(quad: Quad(moved(Double(i) * 10).rect), score: 1)], at: 0.01 + Double(i) / 30) }
+        let x = b.predicted(at: 0.01 + 7.0 / 30).apply(CGPoint(x: 100, y: 100)).x  // 速度 300 px/s，再过两帧应到 +70
+        #expect(abs(x - 170) < 1)
+        #expect(b.predicted(at: 5) == b.transform)  // 很久没有新观测就不外推
+    }
     @Test func disappearsWhenSpotterLosesIt() {
         let t = Tracker()
         t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)

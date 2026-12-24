@@ -29,6 +29,20 @@ public final class Block {
         paragraph.lines.max { $0.text.count < $1.text.count }.flatMap { TextTools.spotQuery($0.text, maxLen: maxLen) }
     }
     func transform(at t: Double) -> Similarity { history.last { $0.t <= t + 1e-6 }?.m ?? history.first?.m ?? transform }
+    /// 画面从抓到显示要几十毫秒。按最近的速度把位置推到 t 时刻，译文才不会拖在后面。
+    /// known：只用这个时刻之前的观测（评测时模拟延迟用）。
+    public func predicted(at t: Double, known: Double = .infinity) -> Similarity {
+        let h = history.filter { $0.t <= known }
+        guard let last = h.last, let first = h.last(where: { last.t - $0.t >= 0.06 }), last.t - first.t < 0.25 else { return h.last?.m ?? transform }
+        let ahead = min(t - last.t, 0.12), span = last.t - first.t
+        guard ahead > 0, t - last.t < 0.3 else { return last.m }
+        let c = paragraph.rect.mid, p0 = first.m.apply(c), p1 = last.m.apply(c)
+        guard distance(p0, p1) > 0.1 * lineHeight else { return last.m }
+        var m = last.m
+        m.tx += (p1.x - p0.x) / span * ahead
+        m.ty += (p1.y - p0.y) / span * ahead
+        return m
+    }
     func move(_ m: Similarity, _ t: Double) {
         transform = m
         history.append((t, m))
@@ -93,9 +107,10 @@ public final class Tracker {
         let still = distance(r.mid, predicted.mid) < slack * h && abs(r.height - predicted.height) < slack * h && abs(r.width - predicted.width) < max(2.5 * slack * h, 0.05 * predicted.width)
         if changed || !still {
             let start = p.pose, moved = start.then(b.transform(at: t0).inverse.then(b.transform))
+            let latest = max(b.history.last?.t ?? t0, t0 + 1e-3)  // moved 对应最后一次观测的时刻，写错会算出离谱的速度
             b.paragraph = p
             b.transform = moved
-            b.history = [(t0, start), (t0 + 1e-3, moved)]
+            b.history = [(t0, start), (latest, moved)]
             b.reference = nil
         }
         if changed {

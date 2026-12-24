@@ -5,6 +5,9 @@ import LiveCore
 @MainActor final class Overlay {
     private let panel: NSPanel, root = CALayer()
     private var layers: [Int: CALayer] = [:]
+    private let badge = CATextLayer()
+    /// 系统首次装载识别模型要约 30 秒，期间在窗口顶部给个提示。
+    var preparing = false { didSet { if oldValue != preparing { badge.isHidden = !preparing } } }
     var hidden = false { didSet { root.opacity = hidden ? 0 : 1 } }
 
     init() {
@@ -17,11 +20,15 @@ import LiveCore
         panel.contentView = v
         root.isGeometryFlipped = true
         v.layer!.addSublayer(root)
+        badge.string = "首次启动，正在准备…"; badge.fontSize = 13; badge.alignmentMode = .center; badge.contentsScale = 2
+        badge.foregroundColor = .white; badge.backgroundColor = CGColor(gray: 0, alpha: 0.75); badge.cornerRadius = 6
+        badge.isHidden = true; badge.zPosition = 1
+        root.addSublayer(badge)
     }
     func follow(_ t: Target) {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         let r = NSRect(x: t.frame.minX, y: top - t.frame.maxY, width: t.frame.width, height: t.frame.height)
-        if panel.frame != r { panel.setFrame(r, display: false); CATransaction.begin(); CATransaction.setDisableActions(true); root.frame = CGRect(origin: .zero, size: r.size); CATransaction.commit() }
+        if panel.frame != r { panel.setFrame(r, display: false); CATransaction.begin(); CATransaction.setDisableActions(true); root.frame = CGRect(origin: .zero, size: r.size); badge.frame = CGRect(x: r.width / 2 - 80, y: 40, width: 160, height: 20); CATransaction.commit() }
         // 紧贴目标窗口上方：别的窗口盖过来时，译文也一起被盖住
         if panel.level.rawValue != t.layer { panel.level = NSWindow.Level(t.layer) }
         panel.order(.above, relativeTo: Int(t.id))
