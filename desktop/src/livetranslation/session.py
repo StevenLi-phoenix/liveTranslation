@@ -23,14 +23,15 @@ from .platforms import Target
 
 log = logging.getLogger(__name__)
 DELAY, LINGER = 0.06, 0.6
+REQUESTS = 3  # 最多同时几个翻译请求。都占着时新文字先等着，空出来后一次送出还在屏幕上的那些
 now = time.perf_counter
 
 
 class _Run:
     """抓一个窗口期间的全部后台工作。换窗口就整个丢掉重来，迟到的结果不会串到新窗口。"""
 
-    def __init__(self, engine: Engine, pool: ThreadPoolExecutor) -> None:
-        self.engine, self.pool = engine, pool
+    def __init__(self, engine: Engine, pool: ThreadPoolExecutor, requests: ThreadPoolExecutor) -> None:
+        self.engine, self.pool, self.requests = engine, pool, requests
         self.alive, self.reading = True, False
         self.queue: deque[Frame] = deque(maxlen=9)
         self.captured = 0
@@ -92,7 +93,8 @@ class _Run:
             p = self.engine.read(f)
             if self.alive:
                 self.engine.ingest(p, f)
-                self.pool.submit(self._guard, self.engine.translate_pending)
+                self.engine.translate_known()
+                self.requests.submit(self._guard, self.engine.translate_pending)
         finally:
             self.reading = False
         if self.alive:
@@ -114,6 +116,7 @@ class Session(QObject):
         self.app_name = ""
         self.sync = True
         self.pool = ThreadPoolExecutor(4, "work")
+        self.requests = ThreadPoolExecutor(REQUESTS, "translate")  # 和识别分开：慢的模型一次要十几秒，占满线程识别就停了
         self.painted = 0
         self._ticks, self._sync_until = 0, 0.0
         self._shown: Frame | None = None
@@ -156,7 +159,7 @@ class Session(QObject):
         self.engine.reset()
         self.engine.options.app = self.app_name or t.app
         self._sync_until = 0.0
-        run = _Run(self.engine, self.pool)
+        run = _Run(self.engine, self.pool, self.requests)
         try:
             self.capture = self.platform.capture(t, run.on_image, lambda: self._stopped.emit(run))
         except Exception as e:

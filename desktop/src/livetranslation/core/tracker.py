@@ -278,11 +278,11 @@ class Tracker:
         b.amend(b.reference.center, weight, (q[0] - e[0]) * g, (q[1] - e[1]) * g, ds * k, da * k)
         return True
 
-    def take_pending(self, target: str) -> list[tuple[int, int, str]]:
-        """需要翻译的段；逐字打出的对白等停稳再送，不为半句话花钱。"""
+    def take_pending(self, target: str, only: Callable[[str], bool] = lambda _: True) -> list[tuple[int, int, str]]:
+        """需要翻译的段；逐字打出的对白等停稳再送，不为半句话花钱。only 挑出其中一部分，其余继续等。"""
         out = []
         for b in self.blocks:
-            if b.requested != b.revision and b.stable and T.needs_translation(b.text, target):
+            if b.requested != b.revision and b.stable and T.needs_translation(b.text, target) and only(b.text):
                 b.requested, b.source = b.revision, b.text
                 out.append((b.id, b.revision, b.text))
         return out

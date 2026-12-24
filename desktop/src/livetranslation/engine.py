@@ -389,6 +389,23 @@ class Engine:
         return [(i, r.integral().inter(full)) for i, r, _ in out]
 
     # ---- 译
+    def translate_known(self) -> None:
+        """译过的文字马上贴上，不联网，也就不必排在慢请求后面等。"""
+        with self.lock:
+            opt, hits = self.options, {}
+            engine = f"{self.translator.config.model}|{opt.app}"
+
+            def known(s: str) -> bool:
+                hits[s] = opt.glossary.get(s) or self.cache.get(prompt.cache_key(s, engine, opt.target, opt.glossary))
+                return bool(hits[s])
+
+            jobs = self.tracker.take_pending(opt.target, known)
+            self.context = (self.context + [[s, None] for _, _, s in jobs])[-60:]
+            for j in jobs:
+                self._apply(self.tracker, j, hits[j[2]])
+        if jobs:
+            self.on_change()
+
     def translate_pending(self) -> None:
         with self.lock:
             # 请求要一两秒，期间可能换了窗口或目标语言：记下出发时的设置和跟踪器，结果只认它们
