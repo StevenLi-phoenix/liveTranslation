@@ -163,6 +163,14 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         t.observe(t.blocks[0], spots: [], at: 0.2)
         #expect(!t.blocks[0].visible)
     }
+    @Test func partlyCoveredTextDoesNotShift() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        let b = t.blocks[0]
+        #expect(t.observe(b, spots: [Spot(quad: Quad(hello.rect), score: 1)], at: 0.1))
+        #expect(t.observe(b, spots: [Spot(quad: Quad(CGRect(x: 180, y: 100, width: 180, height: 20)), score: 1)], at: 0.2))
+        #expect(b.visible && abs(b.quad.tl.x - 100) < 1e-6 && abs(b.transform.scale - 1) < 1e-6)
+    }
     @Test func observeReportsWhetherTextWasSeen() {
         let t = Tracker()
         t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)

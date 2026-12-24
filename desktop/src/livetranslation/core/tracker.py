@@ -244,6 +244,10 @@ class Tracker:
             b.reference = base.inverse.quad(best.quad)
             b.locked, b.corrected = True, t
             return True
+        # 宽和高变得不成比例：字被挡住一截，只框到了剩下的部分。字确实在，但这个框不能用来纠偏
+        r, s = b.reference, best.quad
+        if not 0.85 < (s.width / max(r.width, 1)) / max(s.height / max(r.height, 1), 1e-3) < 1.18:
+            return b.locked
         m = Similarity.fit(b.reference, best.quad)
         if not 0.4 < m.scale < 2.5:
             return False

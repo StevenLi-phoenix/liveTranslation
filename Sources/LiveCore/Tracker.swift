@@ -212,6 +212,9 @@ public final class Tracker {
         }
         b.spotMisses = 0; b.visible = true
         guard let ref = b.reference else { b.reference = base.inverse.apply(best.quad); b.locked = true; b.corrected = t; return true }
+        // 宽和高变得不成比例：字被挡住一截，只框到了剩下的部分。字确实在，但这个框不能用来纠偏
+        let shape = (best.quad.width / max(ref.width, 1)) / max(best.quad.height / max(ref.height, 1), 1e-3)
+        guard shape > 0.85, shape < 1.18 else { return b.locked }
         let m = Similarity.fit(ref, best.quad)
         guard m.scale > 0.4, m.scale < 2.5 else { return false }
         let gap = distance(best.quad.center, expected.center), ds = m.scale / base.scale - 1, da = m.angle - base.angle

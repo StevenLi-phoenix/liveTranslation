@@ -21,6 +21,7 @@ from .spotter import Spotter
 from .translator import Cache
 
 log = logging.getLogger(__name__)
+LOST = 0.3  # 连续这么久跟不上就撤下译文
 
 
 @dataclass
@@ -38,10 +39,26 @@ class Look:
         self.spotted = -1.0
         self.revision = -1
         self.palette: Palette | None = None
-        self.velocity = (0.0, 0.0)
+        self.velocity = (0.0, 0.0)  # 每秒像素
+        self.ref: tuple[float, np.ndarray] | None = None  # 配不上时留着最后一次成功的画面，下一帧接着和它配
         self.unsure = False
         self.image_key: object = None
         self.image: object = None
+
+
+@dataclass
+class _Chase:
+    """把识别那一刻的一段文字追到现在的过程。"""
+
+    paragraph: Paragraph
+    time: float = 0.0
+    ref: np.ndarray | None = None
+    x: float = 0.0
+    y: float = 0.0
+    vx: float = 0.0
+    vy: float = 0.0
+    lost: float = 0.0  # 已经多久没配上
+    steps: list = field(default_factory=list)
 
 
 class Sticker(NamedTuple):
@@ -125,31 +142,33 @@ class Engine:
         self.stats.ocr_ms = (time.perf_counter() - t) * 1000
         return p
 
-    def _follow(self, p: Paragraph, path: list[tuple[float, np.ndarray]], state: list, out: list) -> None:
-        """沿画面轨迹一步步配准，把识别那一刻的文字带到现在。state = [位移 x, y, 速度 x, y]，可以接着上次继续。
-        某一帧配不上就跳过它，拿原来的参考帧去配下一帧；最后一帧还配不上才算跟丢。"""
-        if not path:
-            return
-        r = p.bounds
-        t0, a = path[0]
-        for t1, b in path[1:]:
-            dt = max(t1 - t0, 1e-3)
-            step = register_turn(a, b, Rect(r.x + state[0], r.y + state[1], r.w, r.h), (state[2] * dt, state[3] * dt))
+    @staticmethod
+    def _follow(m: _Chase, path: list[tuple[float, np.ndarray]]) -> None:
+        """沿画面轨迹一步步配准，把识别那一刻的文字带到现在，可以接着上次继续。
+        某一帧配不上就跳过它，拿原来的参考帧去配下一帧。"""
+        r = m.paragraph.bounds
+        for t, b in path:
+            if m.ref is None:
+                m.time, m.ref = t, b
+                continue
+            if t <= m.time:
+                continue
+            dt = t - m.time
+            step = register_turn(m.ref, b, Rect(r.x + m.x, r.y + m.y, r.w, r.h), (m.vx * dt, m.vy * dt), len(m.paragraph.lines) == 1)
+            m.lost = t - m.time if step is None else 0.0
             if step:
-                d = step[0]
-                out.append((t1, step))
-                state[:] = [state[0] + d[0], state[1] + d[1], d[0] / dt, d[1] / dt]
-                t0, a = t1, b
-        if t0 != path[-1][0]:
-            out.append((path[-1][0], None))
+                (dx, dy), _ = step
+                m.steps.append((t, step))
+                m.x, m.y, m.vx, m.vy = m.x + dx, m.y + dy, dx / dt, dy / dt
+                m.time, m.ref = t, b
 
-    def _catch_up(self, ps: list[Paragraph], f: Frame) -> dict[int, list]:
+    def _catch_up(self, ps: list[Paragraph], f: Frame) -> dict[int, _Chase]:
         """识别要零点几秒，慢机器上要一两秒，这段时间里字可能已经移走。返回每段文字从识别那一刻到现在的位移。"""
         with self.lock:
             path = list(self.trail)
             known = [(self._area(b, f.time), b.text) for b in self.tracker.blocks if b.visible]
         fresh = [p for p in ps if self._wanted_text(p.text) and not any(T.similarity(p.text, s) > 0.9 and r.grow(p.line_height, p.line_height).contains(p.bounds.mid) for r, s in known)]
-        moves: dict[int, list] = {}
+        moves: dict[int, _Chase] = {}
         if len(path) < 2:
             return moves
         first, last = path[0][1], path[-1][1]
@@ -159,8 +178,15 @@ class Engine:
             a, b = first[ys, xs][::2, ::4], last[ys, xs][::2, ::4]
             if a.size and np.abs(a.astype(np.int16) - b).mean() < 2:
                 continue  # 没动过
-            moves[id(p)] = []
-            self._follow(p, path, [0.0, 0.0, 0.0, 0.0], moves[id(p)])
+            moves[id(p)] = _Chase(p)
+        # 计算本身也要时间，这期间又有新画面进来：反复追，直到只差最后一两帧
+        for _ in range(6):
+            for m in moves.values():
+                self._follow(m, path)
+            with self.lock:
+                path = list(self.trail)
+            if not moves or sum(t > min(m.time for m in moves.values()) for t, _ in path) <= 1:
+                break
         return moves
 
     def ingest(self, p: list[Paragraph], f: Frame) -> None:
@@ -168,29 +194,27 @@ class Engine:
         with self.lock:
             self._ingest(p, f, moves)
 
-    def _ingest(self, p: list[Paragraph], f: Frame, moves: dict[int, list]) -> None:
+    def _ingest(self, p: list[Paragraph], f: Frame, moves: dict[int, _Chase]) -> None:
         same = {b.id for b in self.tracker.blocks if b.visible and (l := self.look(b)).print.size and difference(f.fingerprint(self._area(b, f.time)), l.print) < 2}
         self.tracker.ingest(p, f.time, f.size, same)
         for b in self.tracker.blocks:
             l = self.look(b)
             if l.revision != b.revision or l.palette is None:
                 l.palette, l.revision, l.print = palette(b.paragraph, f), b.revision, np.empty(0, np.int16)
-        tail = [x for x in self.trail if x[0] > f.time]
-        if self.previous and (not tail or self.previous.time > tail[-1][0]):
+        tail = list(self.trail)
+        if self.previous and self.previous.time > tail[-1][0]:
             tail.append((self.previous.time, self.previous.green))
         for b in self.tracker.blocks:
-            if (steps := moves.get(id(b.paragraph))) is None or b.last_observed > f.time + 1e-6:
+            if (m := moves.get(id(b.paragraph))) is None or b.last_observed > f.time + 1e-6:
                 continue
-            # 上面那段计算期间又过了几帧，接着补到最新
-            if steps and steps[-1][1]:
-                done = steps[-1][0]
-                dt = max(done - (steps[-2][0] if len(steps) > 1 else f.time), 1e-3)
-                state = [sum(s[0][k] for _, s in steps if s) for k in (0, 1)] + [v / dt for v in steps[-1][1][0]]
-                self._follow(b.paragraph, [x for x in tail if x[0] >= done], state, steps)
-            for t, s in steps:
-                self.tracker.advance(b, s[0] if s else None, t, s[1] if s else None)
-            if steps and steps[-1][1] is None:
-                b.visible, self.lost = False, True  # 跟丢了：宁可先不贴，等 QTS 找到或再识别一次
+            self._follow(m, tail)
+            for t, (d, turn) in m.steps:
+                self.tracker.advance(b, d, t, turn)
+            l = self.look(b)
+            l.velocity, l.unsure = (m.vx, m.vy), True
+            l.ref = (m.time, m.ref) if m.ref is not None and m.lost else None
+            if m.lost > LOST:
+                self._drop(b)
         self.trail, self.trailing = [], False
 
     def calibrate(self, f: Frame) -> None:
@@ -206,6 +230,12 @@ class Engine:
                 for (b, _), s, e in zip(i, res, epochs):
                     if b.epoch == e:
                         self.tracker.calibrate(b, s, f.time)
+
+    def _drop(self, b: Block) -> None:
+        """跟丢了：宁可先不贴，也不贴错地方。等 QTS 重新找到，或再识别一次。"""
+        l = self.look(b)
+        l.ref, l.velocity = None, (0.0, 0.0)
+        b.visible, self.lost = False, True
 
     # ---- 盯
     def flow(self, f: Frame) -> None:
@@ -227,11 +257,17 @@ class Engine:
                 if difference(f.fingerprint(area), prior.fingerprint(area)) <= 0.6:
                     self.tracker.advance(b, (0, 0), f.time)
                     continue
-                step = register_turn(prior.green, f.green, area, l.velocity)
-                d, turn = step or (None, None)
-                l.velocity = d or (0.0, 0.0)
-                l.unsure |= d is None
-                self.tracker.advance(b, d, f.time, turn)
+                t, ref = l.ref or (prior.time, prior.green)
+                dt = max(f.time - t, 1e-3)
+                step = register_turn(ref, f.green, area, (l.velocity[0] * dt, l.velocity[1] * dt), len(b.paragraph.lines) == 1)
+                if step:
+                    l.ref, l.velocity = None, (step[0][0] / dt, step[0][1] / dt)
+                    self.tracker.advance(b, step[0], f.time, step[1])
+                    continue
+                l.ref, l.unsure = (t, ref), True
+                self.tracker.advance(b, None, f.time)
+                if dt > LOST:
+                    self._drop(b)
             self.stats.flow_ms = max(self.stats.flow_ms * 0.95, (time.perf_counter() - t0) * 1000)
 
     def spot(self, f: Frame) -> bool:
@@ -272,6 +308,7 @@ class Engine:
                 # 没看到就保持“存疑”，马上再查；旧画面的指纹也不能更新，否则翻页后的旧译文会一直留着
                 l.spotted, l.unsure = f.time, not seen and b.visible
                 if seen:
+                    l.ref = None
                     l.print = f.fingerprint(self._area(b, f.time))
             self.stats.spot += 1
             self.stats.spot_ms = self.spotter.last_ms

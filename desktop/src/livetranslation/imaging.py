@@ -60,6 +60,12 @@ def register(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Point | 
         if energy <= patch.size * 60:
             return None
         window = b[y0 + gy - reach : y1 + gy + reach, x0 + gx - reach : x1 + gx + reach]
+        k = 1
+        if patch.size > 100_000:  # 高分屏上的大块文字先缩一半，精度足够，快四倍以上
+            k = 2
+            patch = cv2.resize(patch, (patch.shape[1] // 2, patch.shape[0] // 2), interpolation=cv2.INTER_AREA)
+            window = cv2.resize(window[: window.shape[0] // 2 * 2, : window.shape[1] // 2 * 2], None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            energy = float(patch.var()) * patch.size
         cost = cv2.matchTemplate(window, patch, cv2.TM_SQDIFF)
         best, _, (i, j), _ = cv2.minMaxLoc(cost)
         if best * 4 >= energy or not (0 < i < cost.shape[1] - 1 and 0 < j < cost.shape[0] - 1):
@@ -69,16 +75,16 @@ def register(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Point | 
             d = lo - 2 * best + hi
             return 0.0 if d < 1 else 0.5 * (lo - hi) / d
 
-        return (gx + i - reach + sub(float(cost[j, i - 1]), float(cost[j, i + 1])), gy + j - reach + sub(float(cost[j - 1, i]), float(cost[j + 1, i])))
+        return (gx - reach + k * (i + sub(float(cost[j, i - 1]), float(cost[j, i + 1]))), gy - reach + k * (j + sub(float(cost[j - 1, i]), float(cost[j + 1, i]))))
     return None
 
 
 Step = tuple[Point, tuple[float, float] | None]  # 中心位移，(缩放比, 转角) 或没量
 
 
-def register_turn(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Step | None:
-    """长条文字左右两半各配准一次，由两个位移算出旋转和缩放；短的只量平移。"""
-    if area.w >= 6 * min(area.h, 40) and area.w >= 160:
+def register_turn(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point, single: bool = True) -> Step | None:
+    """单行长条左右两半各配准一次，由两个位移算出旋转和缩放；其余只量平移。"""
+    if single and area.w >= 6 * min(area.h, 40) and area.w >= 160:
         half = area.w / 2
         l = register(a, b, Rect(area.x, area.y, half, area.h), guess)
         r = register(a, b, Rect(area.x + half, area.y, half, area.h), guess) if l else None

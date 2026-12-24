@@ -96,6 +96,15 @@ def test_registration_suppresses_spotter_noise():
     assert worst < 0.4
 
 
+def test_partly_covered_text_does_not_shift():
+    t = Tracker()
+    feed(t, HELLO, at=0)
+    b = t.blocks[0]
+    assert t.observe(b, spot(), 0.1)
+    assert t.observe(b, [Spot(Quad.of(Rect(180, 100, 180, 20)), 1)], 0.2)  # 左边被挡住一截
+    assert b.visible and b.quad.tl == (100, 100) and b.transform.scale == 1
+
+
 def test_disappears_when_lost():
     t = Tracker()
     feed(t, HELLO, at=0)

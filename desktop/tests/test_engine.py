@@ -102,6 +102,62 @@ def test_slow_ocr_catches_up(scene, parts, delay):
         assert b.visible and b.is_moving(end)
 
 
+def test_stalled_tracking_never_leaves_stray_text(scene, parts):
+    """画面卡了 0.6 秒才来下一帧、字已经移走很远：要么跟对，要么先不贴。"""
+    e = Engine(parts[0], None, Fake(testsource.TABLE, 0), Cache(None))
+    f = scene(0.0)
+    e.flow(f)
+    e.ingest(e.read(f), f)
+    e.translate_pending()
+    for i in range(1, 30):
+        e.flow(scene(0.6 + i / 30))
+    t = 0.6 + 29 / 30
+    for s in e.stickers(t):
+        for i, head in enumerate(("站住", "新鲜")):
+            if s.text.startswith(head):
+                a0, a1, r = testsource.dialogs(0.0)[i], testsource.dialogs(t)[i], s.block.paragraph.rect
+                assert abs(s.transform.pt(r.mid)[0] - r.mid[0] - (a1[3] - a0[3])) < 4, s.text
+
+
+def test_slow_machine_never_misplaces(scene, parts):
+    """模拟慢机器：识别 1.8 秒，QTS 半秒一次，偶尔卡顿 0.45 秒。译文可以晚到，不能贴错地方。"""
+    import math
+    import random
+
+    rng = random.Random(1)
+    parts[0].seen.items.clear()
+    e = Engine(*parts, Fake(testsource.TABLE, 0), Cache(None))
+    pending = spot = None
+    t, right, total = 0.0, 0, 0
+    while t < 9:
+        t += 0.45 if rng.random() < 0.02 else rng.choice((0.033, 0.033, 0.05, 0.066))
+        f = scene(t)
+        e.flow(f)
+        if pending and t >= pending[2]:
+            e.ingest(pending[1], pending[0])
+            e.translate_pending()
+            pending = None
+        if not pending and e.should_read(f):
+            p = e.read(f)
+            e.stats.ocr_ms, e.read_done = 1800, t + 1.8
+            pending = (f, p, t + 1.8)
+        if spot is None:
+            spot = (f, t + 0.5)
+        elif t >= spot[1]:
+            e.spot(spot[0])
+            spot = None
+        for i, head in enumerate(("站住", "新鲜")):
+            total += 1
+            d = testsource.dialogs(t)[i]
+            for s in e.stickers(t):
+                if s.text.startswith(head):
+                    r = s.block.paragraph.rect
+                    x, y = s.transform.pt((r.x, r.y))
+                    assert math.hypot(x - d[3] - 14, y - d[4] - 37) < 12, (t, head)
+                    right += 1
+    assert right > 0.6 * total
+
+
 def test_rotating_title_followed_without_spotter(scene, parts):
     """QTS 在慢机器上几百毫秒才来一次，旋转和缩放要靠逐帧配准自己跟住。"""
     import math
