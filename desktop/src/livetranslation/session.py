@@ -93,6 +93,7 @@ class _Run:
             p = self.engine.read(f)
             if self.alive:
                 self.engine.ingest(p, f)
+                self.engine.translate_known()
                 self.requests.submit(self._guard, self.engine.translate_pending)
         finally:
             self.reading = False

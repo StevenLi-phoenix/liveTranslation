@@ -7,8 +7,9 @@ import numpy as np
 
 from livetranslation.core.geometry import Rect
 from livetranslation.core.layout import Line, paragraphs
+from livetranslation.core.prompt import cache_key
 from livetranslation.engine import Engine
-from livetranslation.session import Session
+from livetranslation.session import REQUESTS, Session
 from livetranslation.translator import Cache, LLMConfig
 
 LINES = ["Press any key to start", "The harbor is quiet tonight", "Where did you leave my lantern", "Nobody crosses that bridge",
@@ -62,6 +63,27 @@ def test_reading_goes_on_while_every_request_is_stuck(monkeypatch):
         # 中间几句已经不在屏幕上，不为它们花钱；最后一句补上
         assert until(lambda: [b.translation for b in e.tracker.blocks if b.text == LINES[-1]] == ["译文"])
         assert len(tr.sent) == stuck + 1 and tr.sent[-1][-1] == LINES[-1]
+    finally:
+        tr.go.set()
+        run.stop()
+
+
+def test_known_line_shows_while_every_request_is_stuck(monkeypatch):
+    """请求名额都被占着时，译过的句子再出现要马上有译文，不能排在后面等，也不能再请求一次。"""
+    reader, tr = Reader(), Stuck()
+    e = Engine(reader, None, tr, Cache(None))
+    known = LINES[REQUESTS]
+    e.cache.set(cache_key(known, "fake|fake", e.options.target, {}), "译过的")
+    monkeypatch.setattr(e, "should_read", lambda _: reader.reads <= REQUESTS)
+    s = Session(e, SimpleNamespace(capture=lambda *_: SimpleNamespace(stop=lambda: None)))
+    s._attach(SimpleNamespace(app="fake", rect=Rect(0, 0, 640, 360)))
+    run = s.run
+    try:
+        for i in range(REQUESTS):
+            run.on_image(np.zeros((360, 640, 4), np.uint8))
+            assert until(lambda i=i: len(tr.sent) > i)
+        assert until(lambda: [b.translation for b in e.tracker.blocks if b.text == known] == ["译过的"])
+        assert all(known not in items for items in tr.sent)
     finally:
         tr.go.set()
         run.stop()
