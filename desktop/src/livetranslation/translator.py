@@ -35,7 +35,8 @@ class LLM:
 
     def __init__(self, config: LLMConfig) -> None:
         self.config = config
-        self.http = httpx.Client(timeout=30)
+        # 读超时的那批可能已经计费，不会重发，等于白译。本机模型第一次请求要先装载，常常超过半分钟，所以等久一点
+        self.http = httpx.Client(timeout=httpx.Timeout(30, read=120))
 
     def translate(self, items: list[str], context: list[str], target: str, app: str, glossary: dict[str, str]) -> list[str | None]:
         c, t = self.config, time.perf_counter()

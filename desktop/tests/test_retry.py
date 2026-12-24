@@ -94,6 +94,25 @@ def test_only_unbilled_failures_are_resent(clock, monkeypatch, reply, resent):
     assert (len(calls) > 1) == resent and e.stats.error
 
 
+def test_slow_answer_is_not_thrown_away(clock, monkeypatch):
+    """本机模型第一次请求要先装载，一分钟后才回话。读超时后这一批不会重发，提前放弃就一直不译。"""
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.extensions["timeout"]["read"] < 60:
+            raise httpx.ReadTimeout("等不到回复")
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"1": "按任意键开始"}'}}]})
+
+    tr = LLM(LLMConfig("http://test", "m"))
+    tr.http = httpx.Client(transport=httpx.MockTransport(handler), timeout=tr.http.timeout)
+    monkeypatch.setattr(tr, "_archive", lambda _: None)
+    e = Engine(None, None, tr, Cache(None))
+    assert step(e, clock, 0) == ["按任意键开始"]
+    step(e, clock, 5)
+    assert len(calls) == 1
+
+
 def test_failure_from_old_window_leaves_new_window_alone(clock):
     """旧窗口的请求失败时已经换了窗口：编号相同的新段落不能被放回待译，否则会重复请求。"""
     e = Engine(None, None, Translator(0), Cache(None))
