@@ -12,7 +12,7 @@ import numpy as np
 
 from .core import prompt
 from .core import text as T
-from .core.geometry import Quad, Rect, Similarity
+from .core.geometry import Quad, Rect, Similarity, dist
 from .core.layout import Paragraph
 from .core.tracker import Block, Tracker
 from .imaging import Frame, Look, Palette, difference, palette, register_turn
@@ -46,6 +46,7 @@ class State:
         self.look_key: object = None
         self.off_since: float | None = None  # 从什么时候起，译文底下对不上原文
         self.sought = -1.0
+        self.checked = -1.0
         self.image_key: object = None
         self.image: object = None
 
@@ -206,7 +207,7 @@ class Engine:
             if l.revision != b.revision or l.palette is None:
                 l.palette, l.revision, l.print = palette(b.paragraph, f), b.revision, np.empty(0, np.int16)
             if l.look_key != (key := (b.epoch, b.revision)):
-                l.look, l.look_key = Look(f.green, b.paragraph.rect, b.at(f.time)), key
+                l.look, l.look_key = Look(f.green, b.paragraph.rect, b.at(f.time), len(b.paragraph.lines) == 1), key
         tail = list(self.trail)
         if self.previous and self.previous.time > tail[-1][0]:
             tail.append((self.previous.time, self.previous.green))
@@ -222,6 +223,7 @@ class Engine:
         if self.previous:
             for b in self.tracker.blocks:
                 if b.visible and self._wanted(b):
+                    self.look(b).checked = -1.0
                     self._verify(b, self.previous)
         self.trail, self.trailing = [], False
 
@@ -232,7 +234,7 @@ class Engine:
         with self.lock:
             items = [(b, q) for b in self.tracker.blocks if b.reference is None and b.visible and self._wanted(b) and (q := b.spot_query(self.spotter.length))]
             todo = [(i, r, [b.epoch for b, _ in i]) for i, r in self._tiles(items, f)]
-        for i, region, epochs in todo[:4]:  # 太多就先管最先出现的，剩下的由下一次 OCR 补
+        for i, region, epochs in todo[:2]:  # 太多就先管最先出现的，剩下的由下一次 OCR 补
             res = self.spotter.spot([q for _, q in i], f, region)
             with self.lock:
                 for (b, _), s, e in zip(i, res, epochs):
@@ -240,10 +242,19 @@ class Engine:
                         self.tracker.calibrate(b, s, f.time)
 
     def _verify(self, b: Block, f: Frame) -> None:
-        """译文底下必须真有原文：对不上就在附近重新找，找不到就撤下。"""
-        l, t = self.look(b), f.time
-        if l.look is None or l.look.at(f.green, b.transform):
+        """译文底下必须真有原文：差几个像素就校正，对不上就在附近重新找，找不到就撤下。"""
+        l, t, m = self.look(b), f.time, b.transform
+        if l.look is None or (l.off_since is None and t - l.checked < 0.08):
+            return
+        l.checked = t
+        v, n = l.look.settle(f.green, m)
+        if v >= Look.MATCH:
             l.off_since = None
+            q = Quad.of(b.paragraph.rect)
+            off = max(dist(x, y) for x, y in zip(m.quad(q), n.quad(q)))
+            if v >= 0.7 and off > 1.5 / l.look.scale * m.scale:  # 小于一格的差别是取样误差，不动
+                b.transform = n
+                b.history[-1] = (b.history[-1][0], n)
             return
         l.off_since = t if l.off_since is None else l.off_since
         l.unsure = self.lost = True
@@ -255,13 +266,8 @@ class Engine:
         if l.look is None or f.time - l.sought < 0.12:
             return False
         l.sought = f.time
-        d = l.look.find(f.green, b.transform)
-        if d is None:
-            return False
-        c = b.paragraph.rect.mid
-        p = b.transform.pt(c)
-        m = Similarity.around(b.transform.scale, b.transform.angle, c, (p[0] + d[0], p[1] + d[1]))
-        if not l.look.at(f.green, m):
+        m = l.look.find(f.green, b.transform)
+        if m is None:
             return False
         # 之前的轨迹是错的，从这里重新开始
         b.history = [(b.history[0][0], m), (f.time, m)] if b.history[0][0] < f.time else [(f.time, m)]

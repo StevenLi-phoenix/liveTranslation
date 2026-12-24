@@ -80,42 +80,64 @@ def register(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Point | 
 
 
 class Look:
-    """一段文字在识别那一刻的样子。拿它和当前画面比，就知道译文底下是不是真有这段字。"""
+    """一段文字在识别那一刻的样子。拿它和当前画面比，就知道译文底下是不是真有这段字，差了多少也能顺手校正。"""
 
     MATCH = 0.5
 
-    def __init__(self, green: np.ndarray, r: Rect, pose: Similarity) -> None:
-        self.rect = r
+    def __init__(self, green: np.ndarray, r: Rect, pose: Similarity, single: bool) -> None:
+        self.rect, self.turns = r, single and r.w >= 160
         self.scale = min(1.0, 260 / max(r.w, 1), 90 / max(r.h, 1))
         self.size = max(8, int(r.w * self.scale)), max(6, int(r.h * self.scale))
-        self.patch = self._cut(green, pose)
+        self.patch = self._cut(green, pose, 0)
 
-    def _cut(self, green: np.ndarray, m: Similarity) -> np.ndarray:
+    def _cut(self, green: np.ndarray, m: Similarity, margin: int) -> np.ndarray:
+        """按姿态 m 把画面摆正，取出文字所在的一块，四周多留 margin。"""
         k, r = 1 / self.scale, self.rect
-        x, y = m.pt((r.x, r.y))
+        x, y = m.pt((r.x - margin * k, r.y - margin * k))
         t = np.array([[m.a * k, -m.b * k, x], [m.b * k, m.a * k, y]], np.float32)
-        return cv2.warpAffine(green, t, self.size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+        size = self.size[0] + 2 * margin, self.size[1] + 2 * margin
+        return cv2.warpAffine(green, t, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
 
-    def at(self, green: np.ndarray, m: Similarity) -> bool:
-        return bool(cv2.matchTemplate(self._cut(green, m), self.patch, cv2.TM_CCOEFF_NORMED)[0, 0] >= self.MATCH)
+    def _score(self, green: np.ndarray, m: Similarity, margin: int) -> tuple[float, Similarity]:
+        _, v, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(self._cut(green, m, margin), self.patch, cv2.TM_CCOEFF_NORMED))
+        dx, dy = (i - margin) / self.scale, (j - margin) / self.scale
+        return v, Similarity(m.a, m.b, m.tx + m.a * dx - m.b * dy, m.ty + m.b * dx + m.a * dy)
 
-    def find(self, green: np.ndarray, m: Similarity, reach: int = 170) -> Point | None:
-        """在附近重新找。返回还差多少位移；倾斜的文字不找，交给 QTS。"""
-        if abs(m.angle) > 0.06:
-            return None
-        b = m.quad(Quad.of(self.rect)).bounds
-        k = min(1.0, 16 * self.scale / max(6.0, min(self.size[1], 16)) * m.scale, 0.5 if b.h > 24 else 1.0)
-        h, w = green.shape
-        x0, y0, x1, y1 = max(0, int(b.x) - reach), max(0, int(b.y) - reach), min(w, int(b.x1) + reach), min(h, int(b.y1) + reach)
-        size = max(8, round(b.w * k)), max(5, round(b.h * k))
-        if x1 - x0 <= b.w + 2 or y1 - y0 <= b.h + 2:
-            return None
-        area = cv2.resize(green[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-        patch = cv2.resize(self.patch, size, interpolation=cv2.INTER_AREA)
-        if area.shape[0] < size[1] or area.shape[1] < size[0]:
-            return None
-        _, v, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(area, patch, cv2.TM_CCOEFF_NORMED))
-        return (x0 + i / k - b.x, y0 + j / k - b.y) if v >= 0.7 else None
+    def _around(self, green: np.ndarray, m: Similarity, scales: tuple[float, ...], angles: tuple[float, ...], margin: int) -> tuple[float, Similarity]:
+        c = self.rect.mid
+        return max((self._score(green, Similarity.around(m.scale * k, m.angle + d, c, m.pt(c)), margin) for k in scales for d in angles), key=lambda x: x[0])
+
+    def settle(self, green: np.ndarray, m: Similarity) -> tuple[float, Similarity]:
+        """m 附近几个像素内最吻合的姿态，和吻合程度。"""
+        best = self._score(green, m, 4)
+        if self.turns and best[0] < 0.75:
+            for k, d in ((0.03, 0.02), (0.012, 0.008)):
+                best = max(best, self._around(green, best[1], (1 - k, 1, 1 + k), (-d, 0, d), 3), key=lambda x: x[0])
+        return best
+
+    def find(self, green: np.ndarray, m: Similarity, reach: int = 170) -> Similarity | None:
+        """跟丢之后在附近重新找。"""
+        if abs(m.angle) < 0.03:
+            b = m.quad(Quad.of(self.rect)).bounds
+            k = 0.5 if b.h > 24 else 1.0
+            h, w = green.shape
+            x0, y0, x1, y1 = max(0, int(b.x) - reach), max(0, int(b.y) - reach), min(w, int(b.x1) + reach), min(h, int(b.y1) + reach)
+            size = max(8, round(b.w * k)), max(5, round(b.h * k))
+            area = green[y0:y1, x0:x1]
+            if area.shape[1] * k > size[0] + 2 and area.shape[0] * k > size[1] + 2:
+                area = cv2.resize(area, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+                _, v, _, (i, j) = cv2.minMaxLoc(cv2.matchTemplate(area, cv2.resize(self.patch, size, interpolation=cv2.INTER_AREA), cv2.TM_CCOEFF_NORMED))
+                if v >= 0.6:
+                    v, n = self.settle(green, Similarity(m.a, m.b, m.tx + x0 + i / k - b.x, m.ty + y0 + j / k - b.y))
+                    if v >= 0.65:
+                        return n
+        if self.turns:  # 倾斜、缩放中的标题：连角度和大小一起试
+            v, n = self._around(green, m, (0.8, 0.87, 0.94, 1.0, 1.07, 1.15, 1.24), (-0.1, -0.05, 0.0, 0.05, 0.1), max(8, int(70 * self.scale)))
+            if v >= 0.35:
+                v, n = self.settle(green, n)
+                if v >= 0.65:
+                    return n
+        return None
 
 
 Step = tuple[Point, tuple[float, float] | None]  # 中心位移，(缩放比, 转角) 或没量

@@ -93,9 +93,10 @@ class _Run:
             if self.alive:
                 self.engine.ingest(p, f)
                 self.pool.submit(self._guard, self.engine.translate_pending)
-                self.engine.calibrate(f)
         finally:
             self.reading = False
+        if self.alive:
+            self.engine.calibrate(f)
 
 
 class Session(QObject):
