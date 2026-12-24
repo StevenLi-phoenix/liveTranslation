@@ -29,6 +29,16 @@ public enum TextTools {
         return 1 - Double(row[y.count]) / Double(max(x.count, y.count))
     }
 
+    /// 同一句话只变了数字：把新数字填进旧译文。不是这种情况，或译文里的数字和原文对不上号，返回 nil。
+    public static func renumber(_ source: String, _ translation: String, _ new: String) -> String? {
+        let number = #/[0-9]+(?:[.,][0-9]+)*/#  // 1,200 算一个数
+        func numbers(_ s: String) -> [String] { s.matches(of: number).map { String($0.output) } }
+        let a = numbers(source), b = numbers(new), v = numbers(translation)
+        guard a != b, source.replacing(number, with: "0") == new.replacing(number, with: "0"), a.sorted() == v.sorted(), a == v || Set(a).count == a.count else { return nil }
+        var order = (a == v ? b : v.map { b[a.firstIndex(of: $0)!] }).makeIterator()
+        return translation.replacing(number) { _ in order.next()! }
+    }
+
     public static func isHan(_ u: Unicode.Scalar) -> Bool { (0x4E00...0x9FFF).contains(u.value) || (0x3400...0x4DBF).contains(u.value) }
     public static func isKana(_ u: Unicode.Scalar) -> Bool { (0x3040...0x30FF).contains(u.value) }
     public static func isHangul(_ u: Unicode.Scalar) -> Bool { (0xAC00...0xD7A3).contains(u.value) }

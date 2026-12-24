@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import re
+
 CONFUSABLE = str.maketrans({"0": "O", "5": "S", "8": "B", "1": "I", "2": "Z", "6": "G"})
+_NUMBER = re.compile(r"[0-9]+(?:[.,][0-9]+)*")  # 1,200 算一个数
 _CODE_MARKS = set("{}()[];=<>|&$`\\/_~\"'“”（）")
 _CODE_STRONG = set(";=|&${}~`_<>")
 
@@ -48,6 +51,17 @@ def similarity(a: str, b: str) -> float:
             row[j] = min(cur + 1, row[j - 1] + 1, prev + (cx != cy))
             prev = cur
     return 1 - row[-1] / max(len(x), len(y))
+
+
+def renumber(source: str, translation: str, new: str) -> str | None:
+    """同一句话只变了数字：把新数字填进旧译文。不是这种情况，或译文里的数字和原文对不上号，返回 None。"""
+    a, b, v = _NUMBER.findall(source), _NUMBER.findall(new), _NUMBER.findall(translation)
+    if a == b or _NUMBER.sub("0", source) != _NUMBER.sub("0", new) or sorted(a) != sorted(v):
+        return None
+    if a != v and len(set(a)) < len(a):
+        return None
+    order = iter(b if a == v else [b[a.index(x)] for x in v])
+    return _NUMBER.sub(lambda _: next(order), translation)
 
 
 def language(s: str) -> str:
