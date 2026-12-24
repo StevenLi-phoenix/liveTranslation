@@ -2,6 +2,11 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [Unreleased]
+
+### Fixed
+- Windows / Linux：翻译请求失败一次（断网、限流），那些文字就一直不译；现在隔 3 秒起自动重试，最多隔 1 分钟。
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
