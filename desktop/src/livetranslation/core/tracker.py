@@ -175,9 +175,9 @@ class Tracker:
         b.ocr_misses = b.spot_misses = 0
         b.visible = True
         sim, n0, n1 = T.similarity(b.text, p.text), T.normalize(b.text), T.normalize(p.text)
-        # 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
+        # 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白和变了的数字必须跟进
         grew = len(n1) > len(n0) + 1 or (len(n1) > len(n0) and n1.startswith(n0))
-        changed = sim < 0.85 or grew
+        changed = sim < 0.85 or grew or T.numbers_changed(b.text, p.text)
         r, h = p.bounds, p.line_height
         # QTS 盯得住就以它为准：OCR 框会抖、被屏幕边缘切掉一截时还会变窄，跟着重排会让译文跳动
         clipped = r.x < h or r.y < h or r.x1 > frame[0] - h or r.y1 > frame[1] - h

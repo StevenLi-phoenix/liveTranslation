@@ -39,6 +39,8 @@ def test_text():
         assert text.is_redundant(a, b) == v, a
     for s, v in t["language"]:
         assert text.language(s) == v, s
+    for a, b, c, v in t["renumber"]:
+        assert text.renumber(a, b, c) == v, c
 
 
 def line(s, x, y, w, h=20):
@@ -70,6 +72,16 @@ def test_jitter_does_not_move_or_retranslate():
     assert len(t.take_pending("zh-Hans")) == 1
     feed(t, line("Careful out there, travcler", 102, 101, 262), at=0.3)
     assert len(t.blocks) == 1 and t.blocks[0].quad.tl == (100, 100) and not t.take_pending("zh-Hans")
+
+
+def test_changed_number_is_new_text():
+    t = Tracker()
+    feed(t, line("Gold remaining: 120 coins", 100, 100, 260), at=0)
+    t.take_pending("zh-Hans")
+    feed(t, line("Gold remaining: 12O coins", 100, 100, 260), at=0.3)  # 0 认成 O：抖动
+    assert not t.take_pending("zh-Hans")
+    feed(t, line("Gold remaining: 950 coins", 100, 100, 260), at=0.6)
+    assert [x[2] for x in t.take_pending("zh-Hans")] == ["Gold remaining: 950 coins"] and len(t.blocks) == 1
 
 
 def test_late_ocr_keeps_motion():

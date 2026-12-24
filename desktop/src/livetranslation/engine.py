@@ -88,6 +88,7 @@ class Engine:
         self.reader, self.spotter, self.translator, self.cache = reader, spotter, translator, cache
         self.options = Options()
         self.stats = Stats()
+        self.forms: dict[str, tuple[str, str]] = {}  # 句子样式 → 最近一次的原文与译文，只变数字时套用
         self.on_change: Callable[[], None] = lambda: None
         self.lock = threading.RLock()
         self.reset()
@@ -398,7 +399,7 @@ class Engine:
         engine = f"{tr.config.model}|{opt.app}"
         rest = []
         for j in jobs:
-            hit = opt.glossary.get(j[2]) or self.cache.get(prompt.cache_key(j[2], engine, opt.target))
+            hit = opt.glossary.get(j[2]) or self.cache.get(prompt.cache_key(j[2], engine, opt.target)) or self._renumber(j[2], engine, opt.target)
             if hit:
                 self._apply(j, hit)
             else:
@@ -417,7 +418,17 @@ class Engine:
             if s:
                 self._apply(j, s)
                 self.cache.set(prompt.cache_key(j[2], engine, opt.target), s)
+                if T.numbers(j[2]):
+                    self.forms[prompt.cache_key(T.number_form(j[2]), engine, opt.target)] = j[2], s
         self.on_change()
+
+    def _renumber(self, s: str, engine: str, target: str) -> str | None:
+        """倒计时、金币每变一次都去请求既慢又花钱：译过同样的句子就直接换数字。"""
+        known = self.forms.get(prompt.cache_key(T.number_form(s), engine, target))
+        out = T.renumber(*known, s) if known else None
+        if out:
+            log.debug("只变了数字，套用已有译文")
+        return out
 
     def _apply(self, j: tuple[int, int, str], s: str) -> None:
         with self.lock:

@@ -150,10 +150,10 @@ public final class Tracker {
     private func confirm(_ b: Block, _ p: Paragraph, _ predicted: CGRect, _ t0: Double, _ frame: CGSize) {
         b.ocrMisses = 0; b.spotMisses = 0; b.visible = true
         let old = b.text, new = p.text, sim = TextTools.similarity(old, new)
-        // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
+        // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白和变了的数字必须跟进
         let n0 = TextTools.normalize(old), n1 = TextTools.normalize(new)
         let grew = n1.count > n0.count + 1 || (n1.count > n0.count && n1.starts(with: n0))
-        let changed = sim < 0.85 || grew
+        let changed = sim < 0.85 || grew || TextTools.numbersChanged(old, new)
         let r = p.bounds, h = p.lineHeight
         // QTS 盯得住就以它为准：OCR 框会抖、被屏幕边缘切掉一截时还会变窄，跟着它重排会让译文跳动
         let clipped = r.minX < h || r.minY < h || r.maxX > frame.width - h || r.maxY > frame.height - h

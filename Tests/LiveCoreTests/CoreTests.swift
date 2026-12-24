@@ -177,6 +177,15 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         #expect(t.observe(t.blocks[0], spots: [Spot(quad: Quad(hello.rect), score: 1)], at: 0.1))
         #expect(!t.observe(t.blocks[0], spots: [], at: 0.2))
     }
+    @Test func changedNumberIsNewText() {
+        let t = Tracker()
+        func feed(_ s: String, _ at: Double) { t.ingest(Layout.paragraphs([line(s, 100, 100, 260)]), capturedAt: at, frame: screen) }
+        feed("Gold remaining: 120 coins", 0); _ = t.takePending(target: "zh-Hans")
+        feed("Gold remaining: 12O coins", 0.3)  // 0 认成 O：抖动
+        #expect(t.takePending(target: "zh-Hans").isEmpty)
+        feed("Gold remaining: 950 coins", 0.6)
+        #expect(t.takePending(target: "zh-Hans").map(\.text) == ["Gold remaining: 950 coins"])
+    }
     @Test func typewriterWaitsUntilStable() {
         let t = Tracker()
         func feed(_ s: String, _ at: Double) { t.ingest(Layout.paragraphs([line(s, 100, 100, Double(s.count) * 10)]), capturedAt: at, frame: screen) }
@@ -253,5 +262,6 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         for c in t["query"]! { #expect(TextTools.spotQuery(c[0] as! String, maxLen: c[1] as! Int) == c[2] as? String, "\(c)") }
         for c in t["redundant"]! { #expect(TextTools.isRedundant(c[0] as! String, of: c[1] as! String) == (c[2] as! Bool), "\(c)") }
         for c in t["language"]! { #expect(TextTools.language(c[0] as! String) == c[1] as! String, "\(c)") }
+        for c in t["renumber"]! { #expect(TextTools.renumber(c[0] as! String, c[1] as! String, c[2] as! String) == c[3] as? String, "\(c)") }
     }
 }

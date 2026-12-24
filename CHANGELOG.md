@@ -2,6 +2,11 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [Unreleased]
+
+### Fixed
+- 金币、弹药、倒计时等数字变了以后，译文仍显示旧数字；只变数字时直接套用已有译文，不重复请求。
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
