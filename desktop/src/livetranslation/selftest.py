@@ -41,7 +41,9 @@ def main(out: Path, seconds: float = 12) -> int:
     out.mkdir(parents=True, exist_ok=True)
     plat = platforms.load()
     t = time.perf_counter()
-    engine = Engine(Reader(), Spotter(paths.models()), Fake(TABLE), Cache(None))
+    reader = Reader()
+    reader.warm()
+    engine = Engine(reader, Spotter(paths.models()), Fake(TABLE), Cache(None))
     report: dict = {"load_s": round(time.perf_counter() - t, 1), "qts": engine.spotter.net.get_providers()[0], "composited": plat.composited()}
     report["hotkeys_failed"] = plat.hotkeys(lambda: None, lambda _: None)
     child = subprocess.Popen(self_command("--testsource"))

@@ -81,22 +81,25 @@ def test_translates_and_follows(scene, parts):
     assert e.is_moving(t)
 
 
-def test_slow_ocr_catches_up(scene, parts):
-    """识别花了 1.3 秒，字早就移走了：译文一出来就该在现在的位置上，而不是识别那一刻的位置。"""
+@pytest.mark.parametrize("delay", [1.3, 5.0])
+def test_slow_ocr_catches_up(scene, parts, delay):
+    """识别花了几秒，字早就移走了：译文一出来就该在现在的位置上，而不是识别那一刻的位置。"""
     e = Engine(*parts, Fake(testsource.TABLE, 0), Cache(None))
     f0 = scene(0.0)
     e.flow(f0)
     p = e.read(f0)
-    for i in range(1, 40):
+    n = int(delay * 30)
+    for i in range(1, n + 1):
         e.flow(scene(i / 30))
+    end = n / 30
     e.ingest(p, f0)
     e.translate_pending()
     for i, head in enumerate(("Halt", "Fresh")):
         b = next(b for b in e.tracker.blocks if b.text.startswith(head))
-        a0, a1 = testsource.dialogs(0.0)[i], testsource.dialogs(39 / 30)[i]
-        c, c0 = b.pose(39 / 30).pt(b.paragraph.rect.mid), b.paragraph.rect.mid
+        a0, a1 = testsource.dialogs(0.0)[i], testsource.dialogs(end)[i]
+        c, c0 = b.pose(end).pt(b.paragraph.rect.mid), b.paragraph.rect.mid
         assert abs(c[0] - c0[0] - (a1[3] - a0[3])) < 3 and abs(c[1] - c0[1] - (a1[4] - a0[4])) < 3
-        assert b.is_moving(39 / 30)
+        assert b.visible and b.is_moving(end)
 
 
 def test_rotating_title_followed_without_spotter(scene, parts):

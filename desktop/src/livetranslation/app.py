@@ -232,6 +232,7 @@ class App(QObject):
             log.exception("QTS 加载失败")
         try:
             reader = Reader()
+            reader.warm()
         except Exception as e:
             log.exception("OCR 加载失败")
             self.signals.ready.emit(e)

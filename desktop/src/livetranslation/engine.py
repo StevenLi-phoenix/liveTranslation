@@ -80,6 +80,7 @@ class Engine:
             self.previous: Frame | None = None
             self.trail: list[tuple[float, np.ndarray]] = []  # 识别期间的画面轨迹（只留绿通道）
             self.trailing = False
+            self.trail_step = 0.035
             self.read_done = -10.0
 
     @staticmethod
@@ -116,7 +117,7 @@ class Engine:
     def read(self, f: Frame) -> list[Paragraph]:
         with self.lock:
             self.last_read_at, self.last_read, self.lost = f.time, self._global(f), False
-            self.trail, self.trailing = [(f.time, f.green.copy())], True
+            self.trail, self.trailing, self.trail_step = [(f.time, f.green.copy())], True, 0.035
         t = time.perf_counter()
         p = self.reader.read(f)
         self.read_done = f.time + time.perf_counter() - t
@@ -125,15 +126,22 @@ class Engine:
         return p
 
     def _follow(self, p: Paragraph, path: list[tuple[float, np.ndarray]], state: list, out: list) -> None:
-        """沿画面轨迹一步步配准，把识别那一刻的文字带到现在。state = [位移 x, y, 速度 x, y]，可以接着上次继续。"""
+        """沿画面轨迹一步步配准，把识别那一刻的文字带到现在。state = [位移 x, y, 速度 x, y]，可以接着上次继续。
+        某一帧配不上就跳过它，拿原来的参考帧去配下一帧；最后一帧还配不上才算跟丢。"""
+        if not path:
+            return
         r = p.bounds
-        for (t0, a), (t1, b) in zip(path, path[1:]):
+        t0, a = path[0]
+        for t1, b in path[1:]:
             dt = max(t1 - t0, 1e-3)
             step = register_turn(a, b, Rect(r.x + state[0], r.y + state[1], r.w, r.h), (state[2] * dt, state[3] * dt))
-            out.append((t1, step))
             if step:
                 d = step[0]
+                out.append((t1, step))
                 state[:] = [state[0] + d[0], state[1] + d[1], d[0] / dt, d[1] / dt]
+                t0, a = t1, b
+        if t0 != path[-1][0]:
+            out.append((path[-1][0], None))
 
     def _catch_up(self, ps: list[Paragraph], f: Frame) -> dict[int, list]:
         """识别要零点几秒，慢机器上要一两秒，这段时间里字可能已经移走。返回每段文字从识别那一刻到现在的位移。"""
@@ -168,22 +176,21 @@ class Engine:
             if l.revision != b.revision or l.palette is None:
                 l.palette, l.revision, l.print = palette(b.paragraph, f), b.revision, np.empty(0, np.int16)
         tail = [x for x in self.trail if x[0] > f.time]
+        if self.previous and (not tail or self.previous.time > tail[-1][0]):
+            tail.append((self.previous.time, self.previous.green))
         for b in self.tracker.blocks:
             if (steps := moves.get(id(b.paragraph))) is None or b.last_observed > f.time + 1e-6:
                 continue
             # 上面那段计算期间又过了几帧，接着补到最新
-            done = steps[-1][0]
-            state = [sum(s[0][k] for _, s in steps if s) for k in (0, 1)] + [0.0, 0.0]
-            if len(steps) > 1 and steps[-1][1]:
-                dt = max(steps[-1][0] - steps[-2][0], 1e-3)
-                state[2:] = [v / dt for v in steps[-1][1][0]]
-            rest = [x for x in tail if x[0] >= done]
-            if self.previous and (not rest or self.previous.time > rest[-1][0]):
-                rest.append((self.previous.time, self.previous.green))
-            self._follow(b.paragraph, rest, state, steps)
+            if steps and steps[-1][1]:
+                done = steps[-1][0]
+                dt = max(done - (steps[-2][0] if len(steps) > 1 else f.time), 1e-3)
+                state = [sum(s[0][k] for _, s in steps if s) for k in (0, 1)] + [v / dt for v in steps[-1][1][0]]
+                self._follow(b.paragraph, [x for x in tail if x[0] >= done], state, steps)
             for t, s in steps:
                 self.tracker.advance(b, s[0] if s else None, t, s[1] if s else None)
-            self.look(b).unsure = any(s is None for _, s in steps)
+            if steps and steps[-1][1] is None:
+                b.visible, self.lost = False, True  # 跟丢了：宁可先不贴，等 QTS 找到或再识别一次
         self.trail, self.trailing = [], False
 
     def calibrate(self, f: Frame) -> None:
@@ -206,10 +213,11 @@ class Engine:
         with self.lock:
             t0, prior = time.perf_counter(), self.previous
             self.previous = f
-            if self.trailing and f.time - self.trail[-1][0] >= 0.035:
+            if self.trailing and f.time - self.trail[-1][0] >= self.trail_step:
                 self.trail.append((f.time, f.green.copy()))
-                if len(self.trail) > 48:  # 太长就隔一帧丢一帧，首尾保留
-                    self.trail[1:-1] = self.trail[2:-1:2]
+                if len(self.trail) > min(90, max(24, 120_000_000 // self.trail[0][1].size)):
+                    # 太长就整体抽稀，并放慢后面的采样，保证间隔始终均匀
+                    self.trail, self.trail_step = self.trail[::2], self.trail_step * 2
             if prior is None or prior.size != f.size:
                 return
             for b in self.tracker.blocks:

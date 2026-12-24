@@ -70,6 +70,13 @@ class Reader:
             "EngineConfig.onnxruntime.intra_op_num_threads": max(2, min(6, (os.cpu_count() or 4) // 2)),
         })
 
+    def warm(self) -> None:
+        """模型第一次运行才真正装载，慢机器上要几秒。启动时先跑一次，别让用户等。"""
+        im = np.full((720, 1280, 3), 24, np.uint8)
+        cv2.putText(im, "Press any key to start", (300, 360), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (240, 240, 240), 3, cv2.LINE_AA)
+        self.scan(im)
+        self.seen = _Seen()
+
     def scan(self, image: np.ndarray) -> list[tuple[np.ndarray, str, float]]:
         """检测整幅画面，只认没见过的行。"""
         from rapidocr.ch_ppocr_rec.typings import TextRecInput
