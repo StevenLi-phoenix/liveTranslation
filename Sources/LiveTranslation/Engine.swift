@@ -197,7 +197,7 @@ final class Engine: @unchecked Sendable {
         var rest: [(id: Int, rev: Int, text: String)] = []
         for j in jobs {
             if let g = opt.glossary[j.text] { apply(j, g, true) }
-            else if opt.llm.ready, let hit = Self.cache[TranslationCache.key(j.text, engine: fine, target: opt.target)] { apply(j, hit, true) }
+            else if opt.llm.ready, let hit = Self.cache[TranslationCache.key(j.text, engine: fine, target: opt.target, glossary: opt.glossary)] { apply(j, hit, true) }
             else { rest.append(j) }
         }
         onChange?()
@@ -213,7 +213,7 @@ final class Engine: @unchecked Sendable {
         }()
         for (j, s) in zip(todo, await offline.translate(todo.map(\.text), target: opt.target)) { if let s { apply(j, s, false) } }
         onChange?()
-        for (j, s) in zip(todo, await refined) { if let s { apply(j, s, true); Self.cache.set(TranslationCache.key(j.text, engine: fine, target: opt.target), s) } }
+        for (j, s) in zip(todo, await refined) { if let s { apply(j, s, true); Self.cache.set(TranslationCache.key(j.text, engine: fine, target: opt.target, glossary: opt.glossary), s) } }
         onChange?()
     }
 

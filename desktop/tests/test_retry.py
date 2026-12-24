@@ -92,3 +92,18 @@ def test_only_unbilled_failures_are_resent(clock, monkeypatch, reply, resent):
     for _ in range(4):
         step(e, clock, 5)
     assert (len(calls) > 1) == resent and e.stats.error
+
+
+def test_failure_from_old_window_leaves_new_window_alone(clock):
+    """旧窗口的请求失败时已经换了窗口：编号相同的新段落不能被放回待译，否则会重复请求。"""
+    e = Engine(None, None, Translator(0), Cache(None))
+
+    def fail(*_):
+        e.reset()
+        e.tracker.ingest(paragraphs([Line("Settings of another program", Rect(100, 100, 260, 20))]), clock.t, (1280, 720))
+        assert e.tracker.take_pending("zh-Hans")  # 新窗口的请求已经发出
+        raise Unserved("翻译服务返回 429")
+
+    e.translator.translate = fail
+    step(e, clock, 0)
+    assert not e.tracker.take_pending("zh-Hans")
