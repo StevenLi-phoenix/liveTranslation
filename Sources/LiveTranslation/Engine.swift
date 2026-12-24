@@ -148,11 +148,12 @@ final class Engine: @unchecked Sendable {
             let spots = try spotter.spot(first.items.map(\.1), in: f, region: first.region)
             lock.withLock {
                 for (((b, _), s), epoch) in zip(zip(first.items, spots), epochs) where b.epoch == epoch {
-                    let was = b.visible, l = look(b)
-                    tracker.observe(b, spots: s, at: f.time)
-                    if was, !b.visible { lost = true }
-                    l.spotted = f.time; l.unsure = false
-                    if b.visible { l.print = f.fingerprint(b.pose(at: f.time).apply(Quad(b.paragraph.rect)).bounds) }
+                    let l = look(b)
+                    let seen = tracker.observe(b, spots: s, at: f.time)
+                    if !seen { lost = true }
+                    // 没看到就保持“存疑”，马上再查一次；旧画面的指纹也不能更新，否则翻页后的旧译文会一直留着
+                    l.spotted = f.time; l.unsure = !seen && b.visible
+                    if seen { l.print = f.fingerprint(b.pose(at: f.time).apply(Quad(b.paragraph.rect)).bounds) }
                 }
                 stats.spot += 1; stats.spotMs = spotter.lastMs
             }

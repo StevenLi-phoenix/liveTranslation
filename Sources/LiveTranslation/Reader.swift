@@ -10,11 +10,11 @@ struct Reader {
     static func wantsZoom(_ size: CGSize) -> Bool { min(size.width, size.height) < 1300 }
 
     func read(_ f: Frame, zoomed: Bool = false) async throws -> [OCRLine] {
-        guard zoomed, let big = Self.scale(f, 1.5) else { return try await recognize(f).map { refine($0, f) } }
-        return try await recognize(big).map { l in
+        guard zoomed, let big = Self.scale(f, 1.5) else { return try await recognize(f).flatMap { split($0, f) }.map { refine($0, f) } }
+        return try await recognize(big).flatMap { l -> [OCRLine] in
             var o = l
             o.rect = CGRect(x: l.rect.minX / 1.5, y: l.rect.minY / 1.5, width: l.rect.width / 1.5, height: l.rect.height / 1.5)
-            return refine(o, f)
+            return split(o, f).map { refine($0, f) }
         }
     }
 
@@ -62,8 +62,25 @@ struct Reader {
                 snap(&o, trailing: last, within: before, f)
             }
         }
-        o.tint = Painter.palette(Paragraph(lines: [o]), in: f).foreground
+        let c = Painter.palette(Paragraph(lines: [o]), in: f)
+        o.tint = c.foreground; o.ground = c.background
+        if o.angle == 0, let x = Painter.iconEdge(o.rect, text: c.foreground, background: c.background, in: f) {
+            o.rect = CGRect(x: x, y: o.rect.minY, width: o.rect.maxX - x, height: o.rect.height); o.marked = true
+        }
         return o
+    }
+
+    /// “标签: 内容” 被认成一行，但冒号两边底色不同（内容在输入框里）：拆开。
+    private func split(_ l: OCRLine, _ f: Frame) -> [OCRLine] {
+        guard l.angle == 0, let i = l.text.firstIndex(where: { ":：".contains($0) }), l.text.index(after: i) < l.text.endIndex else { return [l] }
+        let head = String(l.text[...i]), tail = l.text[l.text.index(after: i)...].trimmingCharacters(in: .whitespaces)
+        guard head.count >= 3, !tail.isEmpty else { return [l] }
+        var a = l, b = l
+        let x = l.rect.minX + l.rect.width * (CGFloat(head.count) + 0.5) / CGFloat(l.text.count)
+        a.text = head; a.rect.size.width = x - l.rect.minX - 0.3 * l.rect.height
+        b.text = tail; b.rect = CGRect(x: x, y: l.rect.minY, width: l.rect.maxX - x, height: l.rect.height)
+        let d = Painter.fill(a.rect, in: f) - Painter.fill(b.rect, in: f)
+        return (d * d).sum() > 25 * 25 ? [a, b] : [l]
     }
 
     /// 按字数估的切口不准：在图标和文字之间（不能越过图标到它外侧）找最宽的一段空白，把边界贴到文字那一侧。

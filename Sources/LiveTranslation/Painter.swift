@@ -59,6 +59,31 @@ enum Painter {
         }
     }
 
+    /// 识别框左端粘着一个异色小图标时，返回文字真正开始的位置。
+    static func iconEdge(_ r: CGRect, text: SIMD3<Float>, background: SIMD3<Float>, in f: Frame) -> CGFloat? {
+        let h = r.height, x0 = max(0, Int(r.minX)), x1 = min(f.width - 1, Int(r.minX + min(1.6 * h, r.width * 0.4)))
+        guard x1 - x0 > 4 else { return nil }
+        return f.withPixels { px, stride in
+            func column(_ x: Int) -> (ink: Int, color: SIMD3<Float>) {
+                var n = 0, sum = SIMD3<Float>.zero
+                for j in 0..<14 {
+                    let v = min(max(Int(r.minY + h * (CGFloat(j) + 0.5) / 14), 0), f.height - 1), q = px + v * stride + x * 4
+                    let c = SIMD3(Float(q[2]), Float(q[1]), Float(q[0])), d = c - background
+                    if (d * d).sum() > 45 * 45 { n += 1; sum += c }
+                }
+                return (n, sum)
+            }
+            var n = 0, sum = SIMD3<Float>.zero, x = x0
+            while x <= x1 { let c = column(x); if c.ink == 0 && n > 0 { break }; n += c.ink; sum += c.color; x += 1 }
+            guard n > 6, x < x1 else { return nil }
+            // 图标的颜色和正文差得远才算；同色的第一个字母不能剥
+            let a = sum / Float(n), hue = a - text, ground = a - background
+            guard (hue * hue).sum() > 95 * 95, (ground * ground).sum() > 70 * 70, simd_distance(simd_normalize(a - background), simd_normalize(text - background)) > 0.6 else { return nil }
+            while x <= x1, column(x).ink == 0 { x += 1 }
+            return x <= x1 ? CGFloat(x) - 1 : nil
+        }
+    }
+
     /// 横向 a...b 之间最宽的一段空白（整列都接近底色）。
     static func blank(from a: CGFloat, to b: CGFloat, y: CGRect, background: SIMD3<Float>, in f: Frame) -> ClosedRange<CGFloat>? {
         let x0 = max(0, Int(a)), x1 = min(f.width - 1, Int(b))

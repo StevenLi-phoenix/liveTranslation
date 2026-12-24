@@ -40,6 +40,14 @@ let screen = CGSize(width: 1280, height: 720)
         #expect(Layout.paragraphs([line("NERVOUS", 573, 715, 100, 25), line("SYSTEM", 583, 749, 90, 23)]).map(\.text) == ["NERVOUS SYSTEM"])
         #expect(Layout.paragraphs([line("Continue", 100, 100, 110), line("Settings", 100, 130, 110), line("Quit", 100, 160, 60)]).count == 3)
     }
+    @Test func formLabelStaysApartFromField() {
+        var a = line("Display in map:", 328, 312, 96, 18), b = line("Loop", 434, 312, 32, 18)
+        #expect(Layout.paragraphs([a, b]).count == 2)
+        a = line("Technical", 328, 312, 60, 18); b = line("maneuvers", 393, 312, 60, 18)
+        #expect(Layout.paragraphs([a, b]).count == 1)
+        a.ground = SIMD3(230, 230, 230); b.ground = SIMD3(255, 226, 120)
+        #expect(Layout.paragraphs([a, b]).count == 2)
+    }
     @Test func widerGapEndsParagraph() {
         let p = Layout.paragraphs([line("Some call these decks battleships. When it comes", 0, 0, 330, 18), line("to system security and fortified anti-theft", 0, 20, 280, 18), line("protocols, it's a foolproof piece of machinery.", 0, 40, 300, 18), line("a weight row below", 0, 74, 140, 18)])
         #expect(p.count == 2)
@@ -154,6 +162,12 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         #expect(t.blocks[0].visible)
         t.observe(t.blocks[0], spots: [], at: 0.2)
         #expect(!t.blocks[0].visible)
+    }
+    @Test func observeReportsWhetherTextWasSeen() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        #expect(t.observe(t.blocks[0], spots: [Spot(quad: Quad(hello.rect), score: 1)], at: 0.1))
+        #expect(!t.observe(t.blocks[0], spots: [], at: 0.2))
     }
     @Test func typewriterWaitsUntilStable() {
         let t = Tracker()

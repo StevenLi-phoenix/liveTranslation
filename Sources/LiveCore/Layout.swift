@@ -13,6 +13,8 @@ public struct OCRLine: Equatable, Sendable {
     public var marked = false
     /// 字色（RGB 0...255）。不同颜色的字几乎不会是同一句话。
     public var tint: SIMD3<Float>?
+    /// 底色。标签和它旁边的输入框底色不同，不能连成一句。
+    public var ground: SIMD3<Float>?
     public init(_ text: String, _ rect: CGRect, _ confidence: Float = 1, angle: CGFloat = 0) { (self.text, self.rect, self.confidence, self.angle) = (text, rect, confidence, abs(angle) < 0.03 || abs(sin(angle)) * rect.width < 0.35 * rect.height ? 0 : angle) }  // 短词的角度多是噪声
 }
 
@@ -47,7 +49,7 @@ public enum Layout {
     static let maxBaselineDrift: CGFloat = 0.35
     static let maxHorizontalGap: CGFloat = 0.6
     static let maxHorizontalOverlap: CGFloat = 0.35
-    static let minHeightRatio: CGFloat = 0.5
+    static let minHeightRatio: CGFloat = 0.65
     static let paragraphHeightRatio: CGFloat = 0.72
     static let paragraphGap: ClosedRange<CGFloat> = -0.35...0.95
 
@@ -80,7 +82,11 @@ public enum Layout {
     public static func mergeLines(_ input: [OCRLine]) -> [OCRLine] {
         var out: [OCRLine] = []
         for l in input.sorted(by: { $0.rect.minX < $1.rect.minX }) {
-            if let i = out.firstIndex(where: { $0.angle == 0 && l.angle == 0 && sameLine($0.rect, l.rect) }) {
+            if let i = out.firstIndex(where: { a in
+                guard a.angle == 0, l.angle == 0, sameLine(a.rect, l.rect), !(a.text.last.map { ":：".contains($0) } ?? false) else { return false }
+                if let x = a.ground, let y = l.ground { let d = x - y; if (d * d).sum() > 35 * 35 { return false } }
+                return true
+            }) {
                 let glue = (out[i].text.last.map(TextTools.isCJK) ?? false) && (l.text.first.map(TextTools.isCJK) ?? false)
                 out[i].text += (glue ? "" : " ") + l.text
                 out[i].rect = out[i].rect.union(l.rect)
@@ -107,6 +113,9 @@ public enum Layout {
         }
         guard let last = prev.text.last, let first = next.text.first(where: { !$0.isWhitespace }) else { return false }
         if "-•·*▶►".contains(first) || ":：".contains(last) { return false }
+        // 纯数字行、换了文字系统的行都是另一项内容
+        if next.text.filter(\.isLetter).count < 2 || (TextTools.language(prev.text) != TextTools.language(next.text) && TextTools.language(next.text) == "zh") { return false }
+        if let a = prev.ground, let b = next.ground { let d = a - b; if (d * d).sum() > 45 * 45 { return false } }
         if next.marked || TextTools.looksLikeCode(prev.text) || TextTools.looksLikeCode(next.text) { return false }
         // 右对齐、紧挨着的两行短标题（CIRCULATORY / SYSTEM）：放不下才折的，整体是一个词组
         let words = { (l: OCRLine) in l.text.split(separator: " ").count }

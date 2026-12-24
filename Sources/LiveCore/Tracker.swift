@@ -197,7 +197,8 @@ public final class Tracker {
     }
 
     /// QTS 在 t 时刻的画面里看到（或没看到）这段文字。结果总是晚到，所以回头修正 t 前后的轨迹。
-    public func observe(_ b: Block, spots: [Spot], at t: Double) {
+    /// 返回这一次是否真的看到了。没看到时调用方不能把当前画面记成“已确认”。
+    @discardableResult public func observe(_ b: Block, spots: [Spot], at t: Double) -> Bool {
         if b.lastObserved < t { b.hold(at: t) }
         let base = b.transform(at: t), h = b.lineHeight
         let expected = b.reference.map { base.apply($0) } ?? base.apply(Quad(b.paragraph.lines.max { $0.text.count < $1.text.count }!.rect))
@@ -207,15 +208,15 @@ public final class Tracker {
         guard let best = spots.filter({ off($0.quad) < reach }).min(by: { off($0.quad) < off($1.quad) }) else {
             b.spotMisses += 1; b.locked = false
             if b.spotMisses >= Self.spotMissLimit { b.visible = false }
-            return
+            return false
         }
         b.spotMisses = 0; b.visible = true
-        guard let ref = b.reference else { b.reference = base.inverse.apply(best.quad); b.locked = true; b.corrected = t; return }
+        guard let ref = b.reference else { b.reference = base.inverse.apply(best.quad); b.locked = true; b.corrected = t; return true }
         let m = Similarity.fit(ref, best.quad)
-        guard m.scale > 0.4, m.scale < 2.5 else { return }
+        guard m.scale > 0.4, m.scale < 2.5 else { return false }
         let gap = distance(best.quad.center, expected.center), ds = m.scale / base.scale - 1, da = m.angle - base.angle
         defer { b.locked = true; b.corrected = t }
-        if b.locked, gap < 0.08 * h, abs(ds) < 0.03, abs(da) < 0.015, !b.isMoving(at: t) { b.zoom = 0; b.spin = 0; return }
+        if b.locked, gap < 0.08 * h, abs(ds) < 0.03, abs(da) < 0.015, !b.isMoving(at: t) { b.zoom = 0; b.spin = 0; return true }
         // 配准逐帧极稳但会慢慢漂，QTS 不漂但每次有约半像素噪声：小偏差慢慢靠拢，大偏差直接对准
         let limit = max(0.15 * h, 3), g = b.locked ? min(1, max(0.12, (gap / limit) * (gap / limit))) : 1
         let k = b.locked ? min(1, max(0.1, max(abs(ds) / 0.05, abs(da) / 0.03))) : 1
@@ -225,6 +226,7 @@ public final class Tracker {
         let fix = (x: (best.quad.center.x - expected.center.x) * g, y: (best.quad.center.y - expected.center.y) * g, s: 1 + ds * k, a: da * k)
         // 上次纠正之后的帧按比例分摊，还没上屏的轨迹因此是连续的
         b.amend(anchor: ref.center) { at in at >= t ? 1 : (b.locked ? max(0, (at - b.corrected) / max(t - b.corrected, 1e-6)) : 0) } fix: { f in (fix.x * f, fix.y * f, 1 + (fix.s - 1) * f, fix.a * f) }
+        return true
     }
 
     public func hide(_ b: Block) { b.visible = false }
