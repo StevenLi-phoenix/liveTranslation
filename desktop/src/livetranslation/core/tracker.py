@@ -287,6 +287,12 @@ class Tracker:
                 out.append((b.id, b.revision, b.text))
         return out
 
+    def retry(self, id: int, revision: int) -> None:
+        """这一段没译成，放回待译。"""
+        for b in self.blocks:
+            if b.id == id and b.requested == revision:
+                b.requested = -1
+
     def apply(self, s: str, id: int, revision: int) -> None:
         for b in self.blocks:
             if b.id == id and b.revision == revision:

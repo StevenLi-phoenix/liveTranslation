@@ -53,8 +53,11 @@ public final class TranslationCache: @unchecked Sendable {
         guard let url, let s = try? String(contentsOf: url, encoding: .utf8) else { return }
         for l in s.split(separator: "\n") { if let r = try? JSONDecoder().decode(Row.self, from: Data(l.utf8)) { map[r.k] = r.v } }
     }
-    public static func key(_ text: String, engine: String, target: String) -> String {
-        "\(Prompt.version)|\(engine)|\(target)|" + text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    /// 这句话用得上的固定译法算进键里：改了译法就重译这一句，其余缓存照用。
+    public static func key(_ text: String, engine: String, target: String, glossary: [String: String]) -> String {
+        let s = text.split(whereSeparator: \.isWhitespace).joined(separator: " "), low = s.lowercased()
+        let terms = glossary.filter { low.contains($0.key.lowercased()) }.sorted { $0.key < $1.key }
+        return "\(Prompt.version)|\(engine)|\(target)|\(s)" + terms.map { "\n\($0.key)=\($0.value)" }.joined()
     }
     public subscript(k: String) -> String? { lock.withLock { map[k] } }
     public func set(_ k: String, _ v: String) {

@@ -45,5 +45,8 @@ def parse(s: str, items: list[str]) -> list[str | None]:
     return out
 
 
-def cache_key(text: str, engine: str, target: str) -> str:
-    return f"{VERSION}|{engine}|{target}|" + " ".join(text.split())
+def cache_key(text: str, engine: str, target: str, glossary: dict[str, str]) -> str:
+    """这句话用得上的固定译法算进键里：改了译法就重译这一句，其余缓存照用。"""
+    s = " ".join(text.split())
+    terms = sorted((k, v) for k, v in glossary.items() if k.lower() in s.lower())
+    return f"{VERSION}|{engine}|{target}|{s}" + "".join(f"\n{k}={v}" for k, v in terms)
