@@ -7,8 +7,8 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-W, H, FPS, SEC = 1280, 720, 30, 10
 out = sys.argv[1]
+W, H, FPS, SEC = 1280, 720, int(sys.argv[2]) if len(sys.argv) > 2 else 30, 10
 F = lambda s, b=False: ImageFont.truetype("/System/Library/Fonts/Supplemental/" + ("Arial Bold.ttf" if b else "Arial.ttf"), s)
 rng = np.random.default_rng(3)
 noise = Image.fromarray((rng.random((24, 44, 3)) * [70, 90, 80] + 15).astype("uint8")).resize((W + 400, H + 100), Image.BICUBIC).filter(ImageFilter.GaussianBlur(6))

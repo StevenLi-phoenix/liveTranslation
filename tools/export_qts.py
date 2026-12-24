@@ -133,7 +133,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--k", type=int, default=6)
     ap.add_argument("--length", type=int, default=24)
-    ap.add_argument("--size", default="1280x736")
+    # M4 Pro 神经引擎、6 条查询：1280x736 37 ms，960x544 17 ms，640x384 7.3 ms；并发提交没有收益
+    ap.add_argument("--size", default="640x384")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     w, h = map(int, a.size.split("x"))

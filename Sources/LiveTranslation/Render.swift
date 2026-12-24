@@ -57,7 +57,8 @@ enum Render {
             let f = Frame(buffer: a!, time: t)
             if let p = pending, t >= p.2 { engine.ingest(p.1, from: p.0); pending = nil; await engine.translatePending() }
             if pending == nil, engine.shouldRead(f) { let p = await engine.read(f); ocrMs.append(engine.stats.ocrMs); pending = (f, p, t + engine.stats.ocrMs / 1000) }
-            engine.track(f)
+            engine.flow(f)
+            if n % 2 == 0 { engine.spot(f) }  // 实时约 25 次/秒
             if engine.stats.spot != lastSpot { lastSpot = engine.stats.spot; spotMs.append(engine.stats.spotMs) }
             CVPixelBufferUnlockBaseAddress(b!, [])
             held.append((b!, t))

@@ -76,7 +76,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Picker("译成", selection: $model.target) { ForEach(Self.targets, id: \.0) { Text($0.1).tag($0.0) } }
-            Section { Toggle("移动文字防抖", isOn: $model.sync) } footer: { Text("文字移动时画面延后约 0.1 秒，译文与画面同步。动作游戏可关闭。") }
+            Section { Toggle("移动文字防抖", isOn: $model.sync) } footer: { Text("文字移动时画面延后约 0.05 秒，译文与画面同步。动作游戏可关闭。") }
             Section {
                 Toggle("AI 精修", isOn: $model.refine)
                 if model.refine {

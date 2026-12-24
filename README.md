@@ -11,7 +11,7 @@ macOS 菜单栏工具。把当前窗口里的外文换成译文，贴在原来�
 
 ## 和常见的 OCR 翻译工具有什么不同
 
-- **译文跟着字走**：对话框移动、标题缩放旋转，译文同步变换。MEASURED
+- **译文跟着字走，不抖**：对话框移动、标题缩放旋转，译文同步变换。M4 Pro 实机录屏测得文字移动时上屏 53 fps（同一窗口不开翻译 57 fps），译文相对对话框的帧间抖动中位 0.2 px、最大 0.6 px。
 - **按句子翻译**：折行的字幕先拼成整句，竖排菜单保持独立。逐字打出的对白等停稳再翻。
 - **先快后好**：系统离线翻译先出初稿；填了接口的话，大模型带着同屏上下文精修后替换。同一句第二次出现直接用缓存。
 - **静止画面几乎不耗电**：文字所在区域的像素没变就不推理。
@@ -19,8 +19,9 @@ macOS 菜单栏工具。把当前窗口里的外文换成译文，贴在原来�
 ## 工作原理
 
 ```
-抓窗口 30 fps ─┬─ 画面变了 ─→ Vision OCR（约 100 ms）─→ 拼句 ─→ 离线初稿 ─→ LLM 精修
-               └─ 文字动了 ─→ QTS（约 36 ms，同时盯 6 条）─→ 四角 ─→ 贴字
+抓窗口 60 fps ─┬─ 每帧 ───────→ 像素配准（约 1 ms）──→ 位置 ─┐
+               ├─ 图块流 ─────→ QTS（约 10 ms 一块）─→ 纠偏 ─┼─→ 与同一帧画面一起上屏
+               └─ 画面变了 ──→ Vision OCR（约 100 ms）→ 拼句 ─→ 离线初稿 ─→ LLM 精修
 ```
 
 逐帧定位用 QTS（`qts-query-text-spotting`）。上游把词表编译进模型，换词要重新转换；`tools/export_qts.py` 把与词有关的量全部改成输入，一张图随时换词，与原模型的数值差 2e-6。
@@ -48,6 +49,8 @@ dist/LiveTranslation.app/Contents/MacOS/LiveTranslation --store-key MY_KEY --llm
 swift test
 .build/release/LiveTranslation --render in.mp4 --out out.mp4 --duration 10 --dump dump.json   # 离线跑整条链路，不需要屏幕录制权限
 tools/make_testclip.py clip.mp4 && tools/score_testclip.py clip.mp4.json dump.json            # 压力测试与误差
+swiftc -O -o /tmp/ltsource tools/testsource.swift && tools/live_record.sh /tmp/ltsource rec.mov  # 实机录屏
+tools/count_frames.py rec.mov; tools/measure_jitter.py rec.mov sheet.jpg 60                     # 真实帧率与抖动
 log stream --predicate 'subsystem == "local.livetranslation"'
 ```
 
@@ -55,8 +58,7 @@ log stream --predicate 'subsystem == "local.livetranslation"'
 
 ## 已知限制
 
-- 少于 4 个字母（中日韩 3 个字）的短词不跟踪移动，等下一次 OCR 更新位置。
-- 文字移动时画面延后约 0.1 秒，换来译文和画面同步；动作游戏可在设置里关掉“移动文字防抖”。
-- 同时移动的文字超过 6 条时轮流更新。
+- 少于 4 个字母（中日韩 3 个字）的短词没有 QTS 纠偏，只靠像素配准和 OCR。
+- 文字移动时画面延后约 0.05 秒，换来译文和画面同步；动作游戏可在设置里关掉“移动文字防抖”。
 - 在一台机器上第一次运行（或系统更新后），系统要花约 30 秒编译识别模型，窗口顶部有进度条；之后启动不到 1 秒。`build_app.sh` 会提前做掉这一步。
 - 艺术字和低于 9 px 的小字取决于系统 OCR 能否认出。

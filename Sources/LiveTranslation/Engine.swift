@@ -8,8 +8,8 @@ struct Sticker { let id: Int, image: CGImage, box: CGRect, transform: Similarity
 /// 把四件事按各自的节奏串起来：OCR 读、QTS 盯、离线初稿、LLM 精修。
 final class Engine: @unchecked Sendable {
     struct Options { var target = "zh-Hans", app = "", llm = LLMConfig(), glossary: [String: String] = [:] }
-    final class Look { var print: [UInt8] = [], spotted = -1.0, revision = -1, palette: Palette?, imageKey = "", image: CGImage? }
-    struct Stats { var ocr = 0, ocrMs = 0.0, spot = 0, spotMs = 0.0, llmError: String? }
+    final class Look { var print: [UInt8] = [], spotted = -1.0, revision = -1, palette: Palette?, imageKey = "", image: CGImage?, velocity = CGPoint.zero, unsure = false }
+    struct Stats { var flow = 0, flowMs = 0.0, ocr = 0, ocrMs = 0.0, spot = 0, spotMs = 0.0, llmError: String? }
 
     let tracker = Tracker()
     let spotter: Spotter?
@@ -84,61 +84,86 @@ final class Engine: @unchecked Sendable {
     }
     private func calibrate(_ f: Frame) {
         guard let spotter else { return }
-        let todo = lock.withLock { tracker.blocks.filter { tracker.needsCalibration($0) && $0.visible && TextTools.needsTranslation($0.text, target: options.target) }
-            .compactMap { b in b.spotQuery(maxLen: spotter.meta.length).map { (b, $0, region([b], f)) } } }
-        // 太多就先管最先出现的，剩下的由下一次 OCR 补
-        for i in stride(from: 0, to: min(todo.count, spotter.meta.k * 3), by: spotter.meta.k) {
-            let part = Array(todo[i..<min(i + spotter.meta.k, todo.count)])
-            guard let r = try? spotter.spot(part.map(\.1), in: f, region: part.reduce(.null) { $0.union($1.2) }) else { return }
-            lock.withLock { for ((b, _, _), s) in zip(part, r) { tracker.calibrate(b, spots: s, capturedAt: f.time) } }
+        let todo = lock.withLock {
+            tiles(tracker.blocks.filter { tracker.needsCalibration($0) && $0.visible && TextTools.needsTranslation($0.text, target: options.target) }
+                .compactMap { b in b.spotQuery(maxLen: spotter.meta.length).map { (b, $0) } }, f, spotter).map { ($0.items, $0.region, $0.items.map(\.0.epoch)) }
         }
-    }
-    private func region(_ blocks: [Block], _ f: Frame) -> CGRect {
-        blocks.reduce(CGRect.null) { let m = max(5 * $1.lineHeight, 90); return $0.union($1.quad.bounds.insetBy(dx: -m, dy: -m)) }.intersection(CGRect(origin: .zero, size: f.size)).integral
+        // 太多就先管最先出现的，剩下的由下一次 OCR 补
+        for (items, region, epochs) in todo.prefix(8) {
+            guard let r = try? spotter.spot(items.map(\.1), in: f, region: region) else { return }
+            lock.withLock { for (((b, _), s), e) in zip(zip(items, r), epochs) where b.epoch == e { tracker.calibrate(b, spots: s, capturedAt: f.time) } }
+        }
     }
 
     // MARK: 盯
-    /// 只有所在区域像素变了的文字才查；静止界面零推理。
-    func track(_ f: Frame) {
-        lock.lock()
-        var dirty: [Block] = []
+    /// 每帧都跑：像素没变的文字零开销，变了的用前后帧配准出位移。毫秒级，跟得上抓屏。
+    func flow(_ f: Frame) {
+        lock.lock(); defer { lock.unlock() }
+        let t0 = now(), prior = previous.flatMap { $0.size == f.size ? $0 : nil }
+        previous = f
         for b in tracker.blocks {
-            let l = look(b), p = f.fingerprint(b.quad.bounds), d = difference(p, l.print)
-            if l.print.isEmpty || d > 3 || !b.visible { dirty.append(b) }
-            else { b.hold(at: f.time) }
-            if l.print.isEmpty { l.print = p }
+            let l = look(b), area = b.quad.bounds
+            guard b.visible, let prior, b.lastObserved <= prior.time + 1e-6, TextTools.needsTranslation(b.text, target: options.target) else { continue }
+            guard difference(f.fingerprint(area), prior.fingerprint(area)) > 0.6 else { tracker.advance(b, by: .zero, at: f.time); continue }
+            let d = register(prior, f, area, around: l.velocity)
+            l.velocity = d ?? .zero
+            if d == nil { l.unsure = true }
+            tracker.advance(b, by: d, at: f.time)
         }
-        guard let spotter else { lock.unlock(); return }
-        var picked: [(Block, String)] = []
-        // 正在动的优先，每帧都量；剩下的名额轮流给静止的
-        let moving = Set(dirty.filter { $0.isMoving(at: f.time) }.map(\.id))
-        for b in dirty.sorted(by: { (moving.contains($0.id) ? 0 : 1, look($0).spotted) < (moving.contains($1.id) ? 0 : 1, look($1).spotted) }) where TextTools.needsTranslation(b.text, target: options.target) {
-            if let q = b.spotQuery(maxLen: spotter.meta.length) { if picked.count < spotter.meta.k { picked.append((b, q)) } }
-            else if difference(f.fingerprint(b.quad.bounds), look(b).print) > 25 { tracker.hide(b); lost = true }
+        stats.flow += 1; stats.flowMs = max(stats.flowMs * 0.95, (now() - t0) * 1000)
+    }
+
+    /// 图块流：每次只看最急需的一小块画面（约 8 ms），算完立即纠偏，再拿最新一帧看下一块。
+    /// 纠正像素配准的漂移，判断字还在不在。返回这一帧里是否还有没看完的。
+    @discardableResult func spot(_ f: Frame) -> Bool {
+        guard let spotter else { return false }
+        lock.lock()
+        var due: [(b: Block, q: String, urgency: Double)] = []
+        for b in tracker.blocks where TextTools.needsTranslation(b.text, target: options.target) {
+            let l = look(b), age = f.time - l.spotted, moving = b.isMoving(at: f.time)
+            // 动的每 30 ms 纠一次就够，背景在变而字没动的 120 ms；像素没变的不查
+            guard age >= (moving || l.unsure ? 0.03 : 0.12) else { continue }
+            let p = f.fingerprint(b.quad.bounds)
+            guard l.print.isEmpty || l.unsure || !b.visible || difference(p, l.print) > 3 else { continue }
+            if let q = b.spotQuery(maxLen: spotter.meta.length) { due.append((b, q, min(age, 5) * (moving || l.unsure ? 4 : 1))) }
+            else if !l.print.isEmpty, difference(p, l.print) > 25 { tracker.hide(b); lost = true }
+            else if l.print.isEmpty { l.print = p }
         }
-        let region = region(picked.map(\.0), f)
+        due.sort { $0.urgency > $1.urgency }
+        guard let first = tiles(due.map { ($0.b, $0.q) }, f, spotter).first else { lock.unlock(); return false }
+        let epochs = first.items.map(\.0.epoch), more = first.items.count < due.count
         lock.unlock()
-        guard !picked.isEmpty, !region.isNull, region.width > 8, region.height > 8 else { return }
         do {
-            let spots = try spotter.spot(picked.map(\.1), in: f, region: region)
+            let spots = try spotter.spot(first.items.map(\.1), in: f, region: first.region)
             lock.withLock {
-                for ((b, _), s) in zip(picked, spots) {
-                    let was = b.visible
-                    let area = b.quad.bounds, prior = previous
-                    tracker.observe(b, spots: s, at: f.time) { guess in
-                        // 上一次观测必须正好是上一帧，否则位移对不上
-                        guard let prior, prior.size == f.size, b.lastObserved == prior.time else { return nil }
-                        return register(prior, f, area, around: guess)
-                    }
+                for (((b, _), s), epoch) in zip(zip(first.items, spots), epochs) where b.epoch == epoch {
+                    let was = b.visible, l = look(b)
+                    tracker.observe(b, spots: s, at: f.time)
                     if was, !b.visible { lost = true }
-                    let l = look(b)
-                    l.spotted = f.time
-                    if b.visible { l.print = f.fingerprint(b.quad.bounds) }
+                    l.spotted = f.time; l.unsure = false
+                    if b.visible { l.print = f.fingerprint(b.pose(at: f.time).apply(Quad(b.paragraph.rect)).bounds) }
                 }
-                previous = f
                 stats.spot += 1; stats.spotMs = spotter.lastMs
             }
         } catch { log.error("QTS 失败：\(error.localizedDescription, privacy: .public)") }
+        return more
+    }
+
+    /// 按顺序把文字装进图块：字缩到约 22 px 高时一块装得下的归一块，字号差太多的分开。
+    private func tiles(_ items: [(Block, String)], _ f: Frame, _ spotter: Spotter) -> [(items: [(Block, String)], region: CGRect)] {
+        let full = CGRect(origin: .zero, size: f.size), W = CGFloat(spotter.meta.size[0]), H = CGFloat(spotter.meta.size[1])
+        var out: [(items: [(Block, String)], region: CGRect, h: CGFloat)] = []
+        for (b, q) in items {
+            let h = b.lineHeight, m = max((b.visible && !look(b).unsure ? 1.5 : 4) * h, 36)
+            let r = b.quad.bounds.insetBy(dx: -m, dy: -m).intersection(full)
+            guard !r.isNull, r.width > 8, r.height > 8 else { continue }
+            if let i = out.firstIndex(where: { t in
+                let u = t.region.union(r), s = min(1, 22 / min(h, t.h))
+                return t.items.count < spotter.meta.k && max(h, t.h) < 2 * min(h, t.h) && u.width * s <= W && u.height * s <= H
+            }) { out[i].items.append((b, q)); out[i].region = out[i].region.union(r); out[i].h = min(out[i].h, h) }
+            else { out.append(([(b, q)], r, h)) }
+        }
+        return out.map { ($0.items, $0.region.integral.intersection(full)) }
     }
 
     // MARK: 译

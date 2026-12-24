@@ -14,7 +14,10 @@ public final class Block {
     public internal(set) var refined = false
     var stable = true, requested = -1
     var reference: Quad?, ocrMisses = 0, spotMisses = 0
-    var locked = false  // 当前位置来自 QTS 实测，而不是推算
+    /// 每次重新锚定 +1。异步结果带着出发时的编号回来，对不上就作废：那时找的可能是另一行字。
+    public internal(set) var epoch = 0
+    var locked = false, corrected = -1.0  // 位置是否经 QTS 确认过、最近一次确认的时刻
+    var zoom: CGFloat = 0, spin: CGFloat = 0   // 每秒的对数缩放与弧度
     var history: [(t: Double, m: Similarity)] = []
     public var userInfo: Any?
 
@@ -65,6 +68,16 @@ public final class Block {
     }
     /// 像素没变，说明 t 时刻它还在原处。没有这一笔，刚起步时插值会提前移动。
     public func hold(at t: Double) { move(transform, t) }
+    /// 逐条修正轨迹。weight 给出每个时刻该承担的比例。
+    func amend(anchor c: CGPoint, weight: (Double) -> Double, fix: (Double) -> (CGFloat, CGFloat, CGFloat, CGFloat)) {
+        for i in history.indices {
+            let w = weight(history[i].t)
+            guard w > 0 else { continue }
+            let (dx, dy, s, a) = fix(w), m = history[i].m, p = m.apply(c)
+            history[i].m = Similarity(scale: m.scale * s, angle: m.angle + a, moving: c, to: CGPoint(x: p.x + dx, y: p.y + dy))
+        }
+        transform = history.last!.m
+    }
     func move(_ m: Similarity, _ t: Double) {
         transform = m
         history.append((t, m))
@@ -106,17 +119,24 @@ public final class Tracker {
         var usedP = Set<Int>(), usedB = Set<Int>()
         for (_, i, j) in pairs.sorted(by: { $0.0 > $1.0 }) where !usedP.contains(i) && !usedB.contains(j) {
             usedP.insert(i); usedB.insert(j)
-            confirm(blocks[j], paragraphs[i], predicted[j], t0)
+            confirm(blocks[j], paragraphs[i], predicted[j], t0, frame)
         }
         for (j, b) in blocks.enumerated() where !usedB.contains(j) { b.ocrMisses += 1; b.stable = true }
-        blocks.removeAll { $0.ocrMisses >= Self.ocrMissLimit || (!$0.visible && $0.ocrMisses > 0) }
+        // 旧段落没再出现，而原地已经是新认出的文字：立刻让位，否则两份译文叠在一起
+        let fresh = paragraphs.map(\.bounds)
+        let replaced = Set(blocks.indices.filter { j in
+            guard !usedB.contains(j) else { return false }
+            let r = predicted[j], area = max(r.width * r.height, 1)
+            return fresh.reduce(0) { let i = $1.intersection(r); return $0 + (i.isNull ? 0 : i.width * i.height) } > 0.4 * area
+        }.map { blocks[$0].id })
+        blocks.removeAll { replaced.contains($0.id) || $0.ocrMisses >= Self.ocrMissLimit || (!$0.visible && $0.ocrMisses > 0) }
         for (i, p) in paragraphs.enumerated() where !usedP.contains(i) {
             blocks.append(Block(id: nextID, paragraph: p, t: t0))
             nextID += 1
         }
     }
 
-    private func confirm(_ b: Block, _ p: Paragraph, _ predicted: CGRect, _ t0: Double) {
+    private func confirm(_ b: Block, _ p: Paragraph, _ predicted: CGRect, _ t0: Double, _ frame: CGSize) {
         b.ocrMisses = 0; b.spotMisses = 0; b.visible = true
         let old = b.text, new = p.text, sim = TextTools.similarity(old, new)
         // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
@@ -124,16 +144,18 @@ public final class Tracker {
         let grew = n1.count > n0.count + 1 || (n1.count > n0.count && n1.starts(with: n0))
         let changed = sim < 0.85 || grew
         let r = p.bounds, h = p.lineHeight
-        // QTS 正盯着时它比 OCR 准：只有明显对不上才重新锚定，否则移动中的译文会反复换行
-        let slack: CGFloat = b.reference != nil ? 0.7 : 0.2
-        let still = distance(r.mid, predicted.mid) < slack * h && abs(r.height - predicted.height) < slack * h && abs(r.width - predicted.width) < max(2.5 * slack * h, 0.05 * predicted.width)
+        // QTS 盯得住就以它为准：OCR 框会抖、被屏幕边缘切掉一截时还会变窄，跟着它重排会让译文跳动
+        let clipped = r.minX < h || r.minY < h || r.maxX > frame.width - h || r.maxY > frame.height - h
+        let agrees = distance(r.mid, predicted.mid) < 0.6 * h && b.paragraph.lines.count == p.lines.count
+        let still = b.locked && (agrees || clipped) || (distance(r.mid, predicted.mid) < 0.2 * h && abs(r.height - predicted.height) < 0.2 * h && abs(r.width - predicted.width) < max(0.5 * h, 0.05 * predicted.width))
         if changed || !still {
-            let start = p.pose, moved = start.then(b.transform(at: t0).inverse.then(b.transform))
-            let latest = max(b.history.last?.t ?? t0, t0 + 1e-3)  // moved 对应最后一次观测的时刻，写错会算出离谱的速度
+            let start = p.pose, back = b.transform(at: t0).inverse
+            let later = b.history.filter { $0.t > t0 }.map { (t: $0.t, m: start.then(back.then($0.m))) }
             b.paragraph = p
-            b.transform = moved
-            b.history = [(t0, start), (latest, moved)]
-            b.reference = nil; b.locked = false
+            b.history = [(t0, start)] + later
+            b.transform = b.history.last!.m
+            b.zoom = 0; b.spin = 0
+            b.reference = nil; b.locked = false; b.epoch += 1
         }
         if changed {
             b.text = new
@@ -150,15 +172,25 @@ public final class Tracker {
         let m = b.transform(at: t0), line = m.apply(Quad(b.paragraph.lines.max { $0.text.count < $1.text.count }!.rect))
         guard b.reference == nil, let s = spots.min(by: { distance($0.quad.tl, line.tl) < distance($1.quad.tl, line.tl) }), distance(s.quad.tl, line.tl) < 1.5 * b.lineHeight else { return }
         b.reference = m.inverse.apply(s.quad)
+        b.locked = true; b.corrected = t0
     }
     public func needsCalibration(_ b: Block) -> Bool { b.reference == nil }
 
-    /// QTS 在 t 时刻看到（或没看到）这段文字。
-    /// refine：给出 QTS 估计的中心位移（相对上一次观测），返回像素配准得到的精确位移；配不上返回 nil。
-    public func observe(_ b: Block, spots: [Spot], at t: Double, refine: ((CGPoint) -> CGPoint?)? = nil) {
-        let base = b.transform
+    /// 逐帧跟踪：delta 是像素配准量出的位移，nil 表示没配上（先停在原处，等 QTS 纠正）。
+    public func advance(_ b: Block, by delta: CGPoint?, at t: Double) {
+        guard let d = delta else { b.hold(at: t); return }
+        // 静止的字钉死，不跟着背景纹理爬
+        if hypot(d.x, d.y) < 0.25, !b.isMoving(at: t) { b.hold(at: t); return }
+        let m = b.transform, c = b.paragraph.rect.mid, p = m.apply(c), dt = min(max(t - b.lastObserved, 0), 0.1)
+        b.move(Similarity(scale: m.scale * exp(b.zoom * dt), angle: m.angle + b.spin * dt, moving: c, to: CGPoint(x: p.x + d.x, y: p.y + d.y)), t)
+    }
+
+    /// QTS 在 t 时刻的画面里看到（或没看到）这段文字。结果总是晚到，所以回头修正 t 前后的轨迹。
+    public func observe(_ b: Block, spots: [Spot], at t: Double) {
+        if b.lastObserved < t { b.hold(at: t) }
+        let base = b.transform(at: t), h = b.lineHeight
         let expected = b.reference.map { base.apply($0) } ?? base.apply(Quad(b.paragraph.lines.max { $0.text.count < $1.text.count }!.rect))
-        let reach = max(8 * b.lineHeight, 160)
+        let reach = max(8 * h, 160)
         // 有参考时比中心；没有参考时查询可能只覆盖行首，比左上角
         func off(_ q: Quad) -> CGFloat { b.reference == nil ? distance(q.tl, expected.tl) : distance(q.center, expected.center) }
         guard let best = spots.filter({ off($0.quad) < reach }).min(by: { off($0.quad) < off($1.quad) }) else {
@@ -167,30 +199,21 @@ public final class Tracker {
             return
         }
         b.spotMisses = 0; b.visible = true
-        guard let ref = b.reference else { b.reference = base.inverse.apply(best.quad); return }
-        var m = Similarity.fit(ref, best.quad)
+        guard let ref = b.reference else { b.reference = base.inverse.apply(best.quad); b.locked = true; b.corrected = t; return }
+        let m = Similarity.fit(ref, best.quad)
         guard m.scale > 0.4, m.scale < 2.5 else { return }
-        let h = b.lineHeight, moved = distance(m.apply(ref.center), expected.center)
-        let ds = abs(m.scale / base.scale - 1), da = abs(m.angle - base.angle)
-        // 静止的字钉死，不跟着检测噪声晃
-        if moved < 0.08 * h, ds < 0.03, da < 0.015, !b.isMoving(at: t) { b.hold(at: t); return }
-        // 位置直接用这一帧的测量值，保证和画面对得上。
-        // 尺寸和角度的噪声会让字号“呼吸”：偏差小时慢慢靠拢，偏差大（真的在缩放、旋转）时立即跟上。
-        let k = min(1, max(0.08, max(ds / 0.05, da / 0.03)))
-        let scale = base.scale + (m.scale - base.scale) * k, angle = base.angle + (m.angle - base.angle) * k
-        let a = scale * cos(angle), sn = scale * sin(angle), c = ref.center
-        var q = best.quad.center
-        // 像素配准逐帧极稳但会慢慢漂，QTS 不漂但每帧有约半像素噪声：以配准为主，每帧向 QTS 靠拢一点
-        let from = expected.center
-        if b.locked, let d = refine?(CGPoint(x: q.x - from.x, y: q.y - from.y)) {
-            let p = CGPoint(x: from.x + d.x, y: from.y + d.y), gap = distance(p, q), limit = max(0.15 * h, 3)
-            // 差得越多越相信 QTS，超过上限直接对准
-            let g = min(1, max(0.1, (gap / limit) * (gap / limit)))
-            q = CGPoint(x: p.x + (q.x - p.x) * g, y: p.y + (q.y - p.y) * g)
-        }
-        b.locked = true
-        m = Similarity(a: a, b: sn, tx: q.x - a * c.x + sn * c.y, ty: q.y - sn * c.x - a * c.y)
-        b.move(m, t)
+        let gap = distance(best.quad.center, expected.center), ds = m.scale / base.scale - 1, da = m.angle - base.angle
+        defer { b.locked = true; b.corrected = t }
+        if b.locked, gap < 0.08 * h, abs(ds) < 0.03, abs(da) < 0.015, !b.isMoving(at: t) { b.zoom = 0; b.spin = 0; return }
+        // 配准逐帧极稳但会慢慢漂，QTS 不漂但每次有约半像素噪声：小偏差慢慢靠拢，大偏差直接对准
+        let limit = max(0.15 * h, 3), g = b.locked ? min(1, max(0.12, (gap / limit) * (gap / limit))) : 1
+        let k = b.locked ? min(1, max(0.1, max(abs(ds) / 0.05, abs(da) / 0.03))) : 1
+        // 正在缩放、旋转时记下速率，两次 QTS 之间由 advance 接着转
+        let dt = t - b.corrected
+        if b.locked, dt > 0.01, dt < 0.3 { b.zoom = 0.7 * b.zoom + log(1 + ds * k) / dt * 0.5; b.spin = 0.7 * b.spin + da * k / dt * 0.5 } else { b.zoom = 0; b.spin = 0 }
+        let fix = (x: (best.quad.center.x - expected.center.x) * g, y: (best.quad.center.y - expected.center.y) * g, s: 1 + ds * k, a: da * k)
+        // 上次纠正之后的帧按比例分摊，还没上屏的轨迹因此是连续的
+        b.amend(anchor: ref.center) { at in at >= t ? 1 : (b.locked ? max(0, (at - b.corrected) / max(t - b.corrected, 1e-6)) : 0) } fix: { f in (fix.x * f, fix.y * f, 1 + (fix.s - 1) * f, fix.a * f) }
     }
 
     public func hide(_ b: Block) { b.visible = false }

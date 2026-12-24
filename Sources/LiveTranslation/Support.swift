@@ -82,31 +82,56 @@ final class FramePool: @unchecked Sendable {
     }
 }
 
-/// 前后两帧同一块区域的亚像素位移。guess 是粗略位移，只在它周围 ±7 像素搜索。
+/// 前后两帧同一块区域的亚像素位移。先在 guess 周围 ±36 像素粗搜，再在最优点附近细搜。
+/// 平坦、被遮挡或变了内容时返回 nil。
 func register(_ a: Frame, _ b: Frame, _ area: CGRect, around guess: CGPoint) -> CGPoint? {
-    let R = 7, gx = Int(guess.x.rounded()), gy = Int(guess.y.rounded()), W = a.width, H = a.height
-    // 两帧里都要完整落在画面内
-    let x0 = max(Int(area.minX), R + 1 - gx, 0), x1 = min(Int(area.maxX), W - R - 2 - gx, W - 1)
-    let y0 = max(Int(area.minY), R + 1 - gy, 0), y1 = min(Int(area.maxY), H - R - 2 - gy, H - 1)
+    let gx = Int(guess.x.rounded()), gy = Int(guess.y.rounded()), W = a.width, H = a.height, step = 3, N = 12, R = 3, reach = step * N + R + 1
+    let sa = CVPixelBufferGetBytesPerRow(a.buffer), sb = CVPixelBufferGetBytesPerRow(b.buffer)
+    // 两帧里都要完整落在画面内；靠边时裁掉够不着的部分
+    let x0 = max(Int(area.minX), 0, reach - gx), x1 = min(Int(area.maxX), W - 1, W - 1 - reach - gx)
+    let y0 = max(Int(area.minY), 0, reach - gy), y1 = min(Int(area.maxY), H - 1, H - 1 - reach - gy)
     guard x1 - x0 > 24, y1 - y0 > 8 else { return nil }
-    let sx = max(1, (x1 - x0) / 130), sy = max(1, (y1 - y0) / 26), n = 2 * R + 1
-    return a.withPixels { pa, sa in b.withPixels { pb, sb in
+    return a.withPixels { pa, _ in b.withPixels { pb, _ in
         // 绿通道近似亮度
-        var pts = [(Int, Int)](); pts.reserveCapacity(4000)
-        for y in stride(from: y0, to: y1, by: sy) { for x in stride(from: x0, to: x1, by: sx) { pts.append((Int(pa[y * sa + x * 4 + 1]), (y + gy) * sb + (x + gx) * 4 + 1)) } }
-        let mean = pts.reduce(0) { $0 + $1.0 } / pts.count, energy = pts.reduce(0) { $0 + ($1.0 - mean) * ($1.0 - mean) }
-        guard energy > pts.count * 60 else { return nil }  // 太平，没有可配准的纹理
-        var cost = [Int](repeating: 0, count: n * n), best = 0
-        for j in 0..<n { for i in 0..<n {
-            let off = (j - R) * sb + (i - R) * 4
-            var s = 0
-            for (v, k) in pts { let d = v - Int(pb[k + off]); s += d * d }
-            cost[j * n + i] = s
-            if s < cost[best] { best = j * n + i }
-        } }
-        let bi = best % n, bj = best / n
-        guard bi > 0, bi < n - 1, bj > 0, bj < n - 1, cost[best] * 4 < energy else { return nil }
-        func sub(_ l: Int, _ c: Int, _ r: Int) -> Double { let d = Double(l - 2 * c + r); return d < 1 ? 0 : 0.5 * Double(l - r) / d }
-        return CGPoint(x: Double(gx + bi - R) + sub(cost[best - 1], cost[best], cost[best + 1]), y: Double(gy + bj - R) + sub(cost[best - n], cost[best], cost[best + n]))
+        func samples(_ nx: Int, _ ny: Int) -> (v: [Int32], k: [Int]) {
+            let sx = max(1, (x1 - x0) / nx), sy = max(1, (y1 - y0) / ny)
+            var v = [Int32](), k = [Int]()
+            for y in stride(from: y0, to: y1, by: sy) { for x in stride(from: x0, to: x1, by: sx) { v.append(Int32(pa[y * sa + x * 4 + 1])); k.append((y + gy) * sb + (x + gx) * 4 + 1) } }
+            return (v, k)
+        }
+        func cost(_ s: (v: [Int32], k: [Int]), _ dx: Int, _ dy: Int, limit: Int = .max) -> Int {
+            let off = dy * sb + dx * 4, n = s.v.count
+            var sum = 0
+            s.v.withUnsafeBufferPointer { v in s.k.withUnsafeBufferPointer { k in
+                var i = 0
+                while i < n {
+                    let e = min(i + 64, n)
+                    while i < e { let d = v[i] - Int32(pb[k[i] + off]); sum += Int(d &* d); i += 1 }
+                    if sum > limit { return }  // 已经不可能更好
+                }
+            } }
+            return sum
+        }
+        let fine = samples(130, 26)
+        let mean = fine.v.reduce(0) { $0 + Int($1) } / fine.v.count, energy = fine.v.reduce(0) { $0 + (Int($1) - mean) * (Int($1) - mean) }
+        guard energy > fine.v.count * 60 else { return nil }
+        var bx = 0, by = 0
+        // 匀速时 guess 已经够准，直接细搜；对不上才粗搜
+        if cost(fine, 0, 0) * 5 > energy {
+            let coarse = samples(60, 14)
+            var best = Int.max
+            for j in -N...N { for i in -N...N { let c = cost(coarse, i * step, j * step, limit: best); if c < best { best = c; bx = i * step; by = j * step } } }
+        }
+        for _ in 0..<3 {  // 细搜命中边界就挪过去再搜
+            var best = Int.max, ox = 0, oy = 0
+            for j in -R...R { for i in -R...R where abs(bx + i) < reach && abs(by + j) < reach { let c = cost(fine, bx + i, by + j, limit: best); if c < best { best = c; ox = i; oy = j } } }
+            bx += ox; by += oy
+            if abs(ox) < R, abs(oy) < R {
+                guard best * 4 < energy else { return nil }
+                func sub(_ l: Int, _ r: Int) -> Double { let d = Double(l - 2 * best + r); return d < 1 ? 0 : 0.5 * Double(l - r) / d }
+                return CGPoint(x: Double(gx + bx) + sub(cost(fine, bx - 1, by), cost(fine, bx + 1, by)), y: Double(gy + by) + sub(cost(fine, bx, by - 1), cost(fine, bx, by + 1)))
+            }
+        }
+        return nil
     } }
 }

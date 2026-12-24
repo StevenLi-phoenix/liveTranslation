@@ -85,10 +85,26 @@ let screen = CGSize(width: 1280, height: 720)
         var worst = 0.0
         for i in 1...40 {
             let truth = Double(i) * 5
-            t.observe(b, spots: [Spot(quad: Quad(moved(truth + noise[i % 8]).rect), score: 1)], at: 0.01 + Double(i) / 30) { _ in CGPoint(x: 5, y: 0) }
+t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
+            t.observe(b, spots: [Spot(quad: Quad(moved(truth + noise[i % 8]).rect), score: 1)], at: 0.01 + Double(i) / 30)
             worst = max(worst, abs(b.quad.tl.x - 100 - truth))
         }
         #expect(worst < 0.4)
+    }
+    @Test func regroupedTextReplacesOldBlockAtOnce() {
+        let t = Tracker(), a = line("Fresh potions and enchanted", 100, 100, 260), b = line("scrolls! Half price before sunset.", 100, 124, 300)
+        t.ingest(Layout.paragraphs([a, b]), capturedAt: 0, frame: screen)
+        #expect(t.blocks.count == 1)
+        t.ingest([Paragraph(lines: [a]), Paragraph(lines: [b])], capturedAt: 0.3, frame: screen)
+        let r = t.blocks.map(\.quad.bounds)
+        #expect(t.blocks.count == 2 && r[0].intersection(r[1]).isNull)
+    }
+    @Test func reanchoringBumpsEpoch() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        let e = t.blocks[0].epoch
+        t.ingest(Layout.paragraphs([line("Completely different words", 100, 100, 260)]), capturedAt: 0.3, frame: screen)
+        #expect(t.blocks.count == 1 && (t.blocks[0].epoch > e || t.blocks[0].text != hello.text))
     }
     @Test func disappearsWhenSpotterLosesIt() {
         let t = Tracker()

@@ -67,3 +67,11 @@ public extension Similarity {
         return Similarity(a: n.a * a - n.b * b, b: n.b * a + n.a * b, tx: t.x, ty: t.y)
     }
 }
+
+public extension Similarity {
+    /// 指定缩放和角度，并把点 c 放到 p。
+    init(scale: CGFloat, angle: CGFloat, moving c: CGPoint, to p: CGPoint) {
+        let a = scale * cos(angle), b = scale * sin(angle)
+        self.init(a: a, b: b, tx: p.x - a * c.x + b * c.y, ty: p.y - b * c.x - a * c.y)
+    }
+}

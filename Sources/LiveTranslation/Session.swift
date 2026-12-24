@@ -5,14 +5,17 @@ import LiveCore
 ///
 /// 两种显示方式自动切换：
 /// - 文字静止：译文直接叠在真实窗口上，画面零延迟。
-/// - 文字在动：浮层显示 `delay` 秒前抓到、且已经被 QTS 量过的那一帧，译文按这一帧的测量值画在上面一起上屏，不会相对抖动。
+/// - 文字在动：浮层显示 `delay` 秒前抓到的那一帧，译文按这一帧的跟踪结果画在上面一起上屏，不会相对抖动。
+///   逐帧跟踪靠像素配准（毫秒级），QTS 异步纠偏，所以帧率跟着抓屏走，不受 QTS 限制。
 @MainActor final class Session: NSObject {
-    static let delay = 0.09, linger = 0.6
+    static let delay = 0.05, linger = 0.6
     private let engine: Engine, overlay = Overlay()
     private var capture: Capture?, target: Target?, link: CADisplayLink?, switching = false, pid: pid_t?, ticks = 0
-    private var syncUntil = 0.0, shown: Frame?
+    private var syncUntil = 0.0, shown: Frame?, painted = 0, paintedSince = 0.0
     private let work = DispatchQueue(label: "track", qos: .userInteractive)
+    private let spotWork = DispatchQueue(label: "spot", qos: .userInteractive)
     private let gate = NSLock()
+    nonisolated(unsafe) private var toSpot: Frame?, spotting = false
     nonisolated(unsafe) private var latest: Frame?, queue: [Frame] = [], busy = false, reading = false, generation = 0
     var onError: ((String) -> Void)?
     var syncEnabled = true
@@ -84,9 +87,23 @@ import LiveCore
     private let pool = FramePool()
     nonisolated private func drain(_ g: Int) {
         while let f = gate.withLock({ () -> Frame? in let f = g == generation ? latest : nil; latest = nil; if f == nil { busy = false }; return f }) {
-            engine.track(f)
-            // 只有量过的帧才排队上屏
-            gate.withLock { if g == generation { queue.append(f); if queue.count > 6 { queue.removeFirst() } } }
+            engine.flow(f)
+            // 跟踪过的帧才排队上屏；QTS 空闲就把最新一帧交给它
+            let spot = gate.withLock { () -> Bool in
+                guard g == generation else { return false }
+                queue.append(f); if queue.count > 9 { queue.removeFirst() }
+                toSpot = f
+                if spotting { return false }
+                spotting = true
+                return true
+            }
+            if spot { spotWork.async { self.drainSpot(g) } }
+        }
+    }
+    nonisolated private func drainSpot(_ g: Int) {
+        while let f = gate.withLock({ () -> Frame? in let f = g == generation ? toSpot : nil; toSpot = nil; if f == nil { spotting = false }; return f }) {
+            // 画面停了但还有图块没看完，就接着看这一帧
+            while engine.spot(f), gate.withLock({ toSpot == nil && g == generation }) {}
         }
     }
     nonisolated private func readIfNeeded(_ f: Frame, _ g: Int) {
@@ -115,7 +132,13 @@ import LiveCore
             queue.removeFirst(i)
             return f
         }
-        if let due { shown = due }
+        if let due, due.time != shown?.time {
+            shown = due; painted += 1
+            if t - paintedSince >= 2 {
+                if t - paintedSince < 3 { log.info("同步显示 \(Double(self.painted) / (t - self.paintedSince), format: .fixed(precision: 1)) fps｜配准峰值 \(self.engine.stats.flowMs, format: .fixed(precision: 1)) ms｜QTS \(self.engine.stats.spotMs, format: .fixed(precision: 0)) ms") }
+                painted = 0; paintedSince = t
+            }
+        }
         guard let f = shown else { overlay.show(engine.stickers(scale: 1, at: t), points: scale); return }
         overlay.show(engine.stickers(scale: 1, at: f.time), points: scale, frame: f)
     }

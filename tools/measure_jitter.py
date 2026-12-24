@@ -10,7 +10,8 @@ import cv2
 import numpy as np
 
 W, H, S = 2560, 1440, 2.0
-raw = subprocess.run(["ffmpeg", "-v", "error", "-i", sys.argv[1], "-t", "8", "-vf", f"fps=30,scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+FPS = int(sys.argv[3]) if len(sys.argv) > 3 else 30
+raw = subprocess.run(["ffmpeg", "-v", "error", "-i", sys.argv[1], "-t", "6", "-vf", f"fps={FPS},scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
 frames = np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3)
 
 
