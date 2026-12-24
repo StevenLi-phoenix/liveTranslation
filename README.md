@@ -40,6 +40,12 @@
 - 文字移动时画面延后约 0.05 秒，换来译文和画面同步。动作游戏可以关掉“移动文字防抖”。
 - 有反作弊的联机游戏：本工具只读屏幕、另开一个透明窗口，不碰游戏进程，但各家规则不同，请自行判断。
 
+## 验证情况
+
+每次提交都会在 GitHub 的 Windows Server 2025、Ubuntu 22.04 和 macOS 26 机器上构建；前两个还会打开测试窗口，真抓取、真贴字，连拍 8 张截屏核对译文。这些机器只有 4 个虚拟核、没有显卡，译文要一两秒才出来；普通电脑会快得多。
+
+还没在这些环境上实测：Windows 10、带显卡的 Windows（DirectML）、真实 Wayland 桌面。遇到问题请带上日志提 issue：Windows 在 `%LOCALAPPDATA%\LiveTranslation\app.log`，Linux 在 `~/.local/share/LiveTranslation/app.log`。
+
 ## 工作原理
 
 ```
