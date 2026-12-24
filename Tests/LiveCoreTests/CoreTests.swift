@@ -216,3 +216,34 @@ t.advance(b, by: CGPoint(x: 5, y: 0), at: 0.01 + Double(i) / 30)
         #expect(s.count == 1 && zip(s[0].quad.points, q).allSatisfy { distance($0, $1) < 0.01 })
     }
 }
+
+/// 与 Windows / Linux 版共用的用例：同样的输入，两边必须给出同样的结果。
+@Suite struct SharedCases {
+    static let root = try! JSONSerialization.jsonObject(with: Data(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../fixtures/core_cases.json"))) as! [String: Any]
+    static func color(_ v: Any?) -> SIMD3<Float>? { (v as? [Double]).map { SIMD3(Float($0[0]), Float($0[1]), Float($0[2])) } }
+
+    @Test func layout() {
+        for c in Self.root["layout"] as! [[String: Any]] {
+            let name = c["name"] as! String
+            let lines = (c["lines"] as! [[String: Any]]).map { d -> OCRLine in
+                let r = d["rect"] as! [Double]
+                var l = OCRLine(d["text"] as! String, CGRect(x: r[0], y: r[1], width: r[2], height: r[3]))
+                l.tint = Self.color(d["tint"]); l.ground = Self.color(d["ground"])
+                return l
+            }
+            let p = Layout.paragraphs(lines)
+            if let n = c["count"] as? Int { #expect(p.count == n, "\(name)") }
+            if let e = c["expect"] as? [String] { #expect(p.map(\.text) == e, "\(name)") }
+            if let a = c["align"] as? [String] { #expect(p.map { "\($0.alignment)" } == a, "\(name)") }
+            if let x = c["x"] as? [Double] { #expect(p.map { Double($0.rect.minX) } == x, "\(name)") }
+        }
+    }
+    @Test func text() {
+        let t = Self.root["text"] as! [String: [[Any]]]
+        for c in t["similarity"]! { #expect(abs(TextTools.similarity(c[0] as! String, c[1] as! String) - (c[2] as! NSNumber).doubleValue) < 0.01, "\(c)") }
+        for c in t["needs"]! { #expect(TextTools.needsTranslation(c[0] as! String, target: c[1] as! String) == (c[2] as! Bool), "\(c)") }
+        for c in t["query"]! { #expect(TextTools.spotQuery(c[0] as! String, maxLen: c[1] as! Int) == c[2] as? String, "\(c)") }
+        for c in t["redundant"]! { #expect(TextTools.isRedundant(c[0] as! String, of: c[1] as! String) == (c[2] as! Bool), "\(c)") }
+        for c in t["language"]! { #expect(TextTools.language(c[0] as! String) == c[1] as! String, "\(c)") }
+    }
+}

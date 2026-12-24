@@ -1,0 +1,579 @@
+{
+ "layout": [
+  {
+   "name": "字幕拼成一句",
+   "lines": [
+    {
+     "text": "Many years ago, people",
+     "rect": [
+      100,
+      100,
+      300,
+      20
+     ]
+    },
+    {
+     "text": "fought fierce battles to",
+     "rect": [
+      90,
+      124,
+      320,
+      20
+     ]
+    },
+    {
+     "text": "win this land.",
+     "rect": [
+      150,
+      148,
+      200,
+      20
+     ]
+    }
+   ],
+   "expect": [
+    "Many years ago, people fought fierce battles to win this land."
+   ]
+  },
+  {
+   "name": "菜单保持独立",
+   "lines": [
+    {
+     "text": "New Game",
+     "rect": [
+      100,
+      100,
+      120,
+      20
+     ]
+    },
+    {
+     "text": "Continue",
+     "rect": [
+      100,
+      130,
+      110,
+      20
+     ]
+    },
+    {
+     "text": "Settings",
+     "rect": [
+      100,
+      160,
+      110,
+      20
+     ]
+    }
+   ],
+   "expect": [
+    "New Game",
+    "Continue",
+    "Settings"
+   ]
+  },
+  {
+   "name": "同行碎片拼回",
+   "lines": [
+    {
+     "text": "is optional",
+     "rect": [
+      208,
+      101,
+      100,
+      20
+     ]
+    },
+    {
+     "text": "But efficiency",
+     "rect": [
+      100,
+      100,
+      100,
+      20
+     ]
+    }
+   ],
+   "expect": [
+    "But efficiency is optional"
+   ]
+  },
+  {
+   "name": "远处数值不拼",
+   "lines": [
+    {
+     "text": "Speed",
+     "rect": [
+      0,
+      0,
+      60,
+      20
+     ]
+    },
+    {
+     "text": "120",
+     "rect": [
+      300,
+      0,
+      40,
+      20
+     ]
+    }
+   ],
+   "expect": [
+    "Speed",
+    "120"
+   ]
+  },
+  {
+   "name": "终端各行独立",
+   "lines": [
+    {
+     "text": "git add projects/-Users-me-Codes-api/memory 2>/dev/null; git commit -qm memory; ls /tmp | head -1",
+     "rect": [
+      160,
+      -26,
+      1600,
+      20
+     ]
+    },
+    {
+     "text": "9c18d92 memory: post publishes with api/workers/blog",
+     "rect": [
+      150,
+      0,
+      630,
+      20
+     ]
+    },
+    {
+     "text": "ls: cannot access '/tmp/api-issues': No such file or directory",
+     "rect": [
+      150,
+      26,
+      750,
+      20
+     ]
+    },
+    {
+     "text": "n8 asleep",
+     "rect": [
+      150,
+      52,
+      108,
+      20
+     ]
+    }
+   ],
+   "count": 4
+  },
+  {
+   "name": "右对齐折行标题",
+   "lines": [
+    {
+     "text": "CIRCULATORY",
+     "rect": [
+      424,
+      482,
+      135,
+      22
+     ],
+     "tint": [
+      255,
+      80,
+      80
+     ]
+    },
+    {
+     "text": "SYSTEM",
+     "rect": [
+      478,
+      514,
+      81,
+      22
+     ],
+     "tint": [
+      255,
+      80,
+      80
+     ]
+    },
+    {
+     "text": "NO CYBERWARE TO INSTALL",
+     "rect": [
+      313,
+      553,
+      246,
+      18
+     ],
+     "tint": [
+      60,
+      120,
+      110
+     ]
+    }
+   ],
+   "expect": [
+    "CIRCULATORY SYSTEM",
+    "NO CYBERWARE TO INSTALL"
+   ],
+   "align": [
+    "trailing",
+    "trailing"
+   ]
+  },
+  {
+   "name": "近乎齐平的标题",
+   "lines": [
+    {
+     "text": "NERVOUS",
+     "rect": [
+      573,
+      715,
+      100,
+      25
+     ]
+    },
+    {
+     "text": "SYSTEM",
+     "rect": [
+      583,
+      749,
+      90,
+      23
+     ]
+    }
+   ],
+   "expect": [
+    "NERVOUS SYSTEM"
+   ]
+  },
+  {
+   "name": "行距变大另起一段",
+   "lines": [
+    {
+     "text": "Some call these decks battleships. When it comes",
+     "rect": [
+      0,
+      0,
+      330,
+      18
+     ]
+    },
+    {
+     "text": "to system security and fortified anti-theft",
+     "rect": [
+      0,
+      20,
+      280,
+      18
+     ]
+    },
+    {
+     "text": "protocols, it's a foolproof piece of machinery.",
+     "rect": [
+      0,
+      40,
+      300,
+      18
+     ]
+    },
+    {
+     "text": "a weight row below",
+     "rect": [
+      0,
+      74,
+      140,
+      18
+     ]
+    }
+   ],
+   "count": 2
+  },
+  {
+   "name": "标签与输入框分开",
+   "lines": [
+    {
+     "text": "Display in map:",
+     "rect": [
+      328,
+      312,
+      96,
+      18
+     ]
+    },
+    {
+     "text": "Loop",
+     "rect": [
+      434,
+      312,
+      32,
+      18
+     ]
+    }
+   ],
+   "count": 2
+  },
+  {
+   "name": "同底色碎片合并",
+   "lines": [
+    {
+     "text": "Technical",
+     "rect": [
+      328,
+      312,
+      60,
+      18
+     ]
+    },
+    {
+     "text": "maneuvers",
+     "rect": [
+      393,
+      312,
+      60,
+      18
+     ]
+    }
+   ],
+   "count": 1
+  },
+  {
+   "name": "异底色碎片不合并",
+   "lines": [
+    {
+     "text": "Technical",
+     "rect": [
+      328,
+      312,
+      60,
+      18
+     ],
+     "ground": [
+      230,
+      230,
+      230
+     ]
+    },
+    {
+     "text": "maneuvers",
+     "rect": [
+      393,
+      312,
+      60,
+      18
+     ],
+     "ground": [
+      255,
+      226,
+      120
+     ]
+    }
+   ],
+   "count": 2
+  },
+  {
+   "name": "图标留在画面上",
+   "lines": [
+    {
+     "text": "• Baked for 1m",
+     "rect": [
+      100,
+      0,
+      140,
+      20
+     ]
+    }
+   ],
+   "expect": [
+    "Baked for 1m"
+   ],
+   "x": [
+    120
+   ]
+  },
+  {
+   "name": "中文折行不加空格",
+   "lines": [
+    {
+     "text": "控制台已退出登录，我手上的",
+     "rect": [
+      0,
+      0,
+      300,
+      20
+     ]
+    },
+    {
+     "text": "凭据都没有权限。",
+     "rect": [
+      0,
+      24,
+      180,
+      20
+     ]
+    }
+   ],
+   "expect": [
+    "控制台已退出登录，我手上的凭据都没有权限。"
+   ]
+  }
+ ],
+ "text": {
+  "similarity": [
+   [
+    "SETTINGS",
+    "SETTING5",
+    1
+   ],
+   [
+    "",
+    "",
+    1
+   ],
+   [
+    "abc",
+    "",
+    0
+   ],
+   [
+    "Careful out there",
+    "Careful out thcre",
+    0.93
+   ]
+  ],
+  "needs": [
+   [
+    "开始游戏",
+    "zh-Hans",
+    false
+   ],
+   [
+    "12:45 / 60",
+    "zh-Hans",
+    false
+   ],
+   [
+    "冒険の書をつくる",
+    "zh-Hans",
+    true
+   ],
+   [
+    "New Game",
+    "zh-Hans",
+    true
+   ],
+   [
+    "새 게임 시작",
+    "zh-Hans",
+    true
+   ],
+   [
+    "s=open(p).read(); assert s.count(a)==1,(p,a)",
+    "zh-Hans",
+    false
+   ],
+   [
+    "cd ~/.claude; git log --oneline -1 2>&1 | tail -1",
+    "zh-Hans",
+    false
+   ],
+   [
+    "sub('blog_project_blog.md','post')",
+    "zh-Hans",
+    false
+   ],
+   [
+    "ls: cannot access '/tmp/api-issues': No such file or directory",
+    "zh-Hans",
+    true
+   ],
+   [
+    "bypass permissions on (shift+tab to cycle)",
+    "zh-Hans",
+    true
+   ],
+   [
+    "Press [E] to open",
+    "zh-Hans",
+    true
+   ],
+   [
+    "HP: 120/300 (Poisoned)",
+    "zh-Hans",
+    true
+   ],
+   [
+    "Shell cwd was reset to /Users/me/Codes/api",
+    "zh-Hans",
+    true
+   ],
+   [
+    "New Game",
+    "en",
+    false
+   ],
+   [
+    "开始游戏",
+    "en",
+    true
+   ]
+  ],
+  "query": [
+   [
+    "Take this rusted key. Beyond the cellar",
+    24,
+    "Take this rusted key."
+   ],
+   [
+    "OK",
+    24,
+    null
+   ],
+   [
+    "冒険の書",
+    24,
+    "冒険の書"
+   ],
+   [
+    "Settings",
+    24,
+    "Settings"
+   ]
+  ],
+  "redundant": [
+   [
+    "sub'blog_project.md",
+    "sUbC'blog_project.md",
+    true
+   ],
+   [
+    "设置",
+    "Settings",
+    false
+   ]
+  ],
+  "language": [
+   [
+    "Hello 世界",
+    "en"
+   ],
+   [
+    "你好 OK",
+    "zh"
+   ],
+   [
+    "ひらがな",
+    "ja"
+   ],
+   [
+    "한국어",
+    "ko"
+   ],
+   [
+    "Привет",
+    "ru"
+   ]
+  ]
+ }
+}
