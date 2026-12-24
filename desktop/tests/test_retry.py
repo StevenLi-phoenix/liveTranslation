@@ -1,11 +1,12 @@
 """翻译请求失败后，还在屏幕上的文字要能补译，又不能一直猛打接口。不需要模型。"""
+import httpx
 import pytest
 
 from livetranslation import engine
 from livetranslation.core.geometry import Rect
 from livetranslation.core.layout import Line, paragraphs
 from livetranslation.engine import Engine
-from livetranslation.translator import Cache, LLMConfig
+from livetranslation.translator import LLM, Cache, LLMConfig, Unserved
 
 
 class Translator:
@@ -15,7 +16,7 @@ class Translator:
     def translate(self, items, *_):
         self.calls += 1
         if self.calls <= self.failures:
-            raise RuntimeError("翻译服务返回 429")
+            raise Unserved("翻译服务返回 429")
         return ["按任意键开始"] * len(items)
 
 
@@ -64,3 +65,30 @@ def test_new_settings_retry_at_once(clock):
     step(e, clock, 0)
     e.translator = Translator(0, key="new")
     assert step(e, clock, 0.3) == ["按任意键开始"]
+
+
+@pytest.mark.parametrize("reply, resent", [
+    (httpx.Response(429), True),
+    (httpx.Response(503), True),
+    (httpx.ConnectError("断网"), True),
+    (httpx.ReadTimeout("等不到回复"), False),
+    (httpx.Response(504), False),
+    (httpx.Response(200, text="<html>"), False),
+])
+def test_only_unbilled_failures_are_resent(clock, monkeypatch, reply, resent):
+    """请求可能已经计费的失败不自动重发，否则同一批文字会反复花钱。"""
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    tr = LLM(LLMConfig("http://test", "m"))
+    tr.http = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(tr, "_archive", lambda _: None)
+    e = Engine(None, None, tr, Cache(None))
+    for _ in range(4):
+        step(e, clock, 5)
+    assert (len(calls) > 1) == resent and e.stats.error

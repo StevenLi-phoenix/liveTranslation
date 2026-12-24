@@ -26,6 +26,10 @@ class LLMConfig:
         return bool(self.base and self.model)
 
 
+class Unserved(RuntimeError):
+    """请求没有被受理，没有产生费用，可以放心重试。"""
+
+
 class LLM:
     """任意 OpenAI 兼容接口，云端或本机都行。"""
 
@@ -35,13 +39,18 @@ class LLM:
 
     def translate(self, items: list[str], context: list[str], target: str, app: str, glossary: dict[str, str]) -> list[str | None]:
         c, t = self.config, time.perf_counter()
-        r = self.http.post(c.base.rstrip("/") + "/chat/completions", headers={"Authorization": f"Bearer {c.key}"} if c.key else {}, json={
+        body = {
             "model": c.model, "temperature": 0.3, "max_tokens": 4000,
-            "messages": [{"role": "system", "content": prompt.system(target, app, glossary)}, {"role": "user", "content": prompt.user(items, context)}]})
+            "messages": [{"role": "system", "content": prompt.system(target, app, glossary)}, {"role": "user", "content": prompt.user(items, context)}]}
+        try:
+            r = self.http.post(c.base.rstrip("/") + "/chat/completions", headers={"Authorization": f"Bearer {c.key}"} if c.key else {}, json=body)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            raise Unserved("连不上翻译服务") from e
         self._archive(r.content)
         log.info("LLM %d 条 HTTP %d %d ms", len(items), r.status_code, (time.perf_counter() - t) * 1000)
         if r.status_code != 200:
-            raise RuntimeError(f"翻译服务返回 {r.status_code}")
+            # 网关超时：上游可能已经译完并计费
+            raise (RuntimeError if r.status_code in (504, 524) else Unserved)(f"翻译服务返回 {r.status_code}")
         return prompt.parse(r.json()["choices"][0]["message"].get("content") or "", items)
 
     def models(self) -> list[str]:

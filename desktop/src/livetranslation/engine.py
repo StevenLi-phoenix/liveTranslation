@@ -18,7 +18,7 @@ from .core.tracker import Block, Tracker
 from .imaging import Frame, Look, Palette, difference, palette, register_turn
 from .reader import Reader
 from .spotter import Spotter
-from .translator import Cache
+from .translator import Cache, Unserved
 
 log = logging.getLogger(__name__)
 LOST = 0.3  # 连续这么久跟不上就撤下译文
@@ -415,9 +415,12 @@ class Engine:
             res = tr.translate([j[2] for j in rest], ctx, opt.target, opt.app, opt.glossary)
             self.stats.error, self.failures, self.failed = None, 0, None
         except Exception as e:  # noqa: BLE001 - 网络、额度、格式问题都只影响这一批，画面继续
-            wait = min(RETRY[1], RETRY[0] * 2**self.failures)
-            log.error("翻译失败：%s，%d 条 %.0f 秒后再试", e, len(rest), wait)
             self.stats.error = f"{e}" if isinstance(e, RuntimeError) else "连不上翻译服务"
+            if not isinstance(e, Unserved):  # 读超时、内容不对：可能已经计费，不自动重发
+                log.error("翻译失败：%s，%d 条不再重试", e or type(e).__name__, len(rest))
+                return
+            wait = min(RETRY[1], RETRY[0] * 2 ** min(self.failures, 10))
+            log.error("翻译失败：%s，%d 条 %.0f 秒后再试", e, len(rest), wait)
             self.retry_at, self.failures, self.failed = time.perf_counter() + wait, self.failures + 1, tr.config
             self._put_back(rest)
             return
