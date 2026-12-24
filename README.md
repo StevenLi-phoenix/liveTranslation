@@ -81,7 +81,7 @@ uv run livetranslation --selftest out    # 开测试窗口走完整条链路，�
 uv run pyinstaller packaging/livetranslation.spec
 ```
 
-macOS 版的离线渲染、实机录屏和抖动测量见 [docs/development.md](docs/development.md)。
+macOS 版的离线渲染、实机录屏和抖动测量，以及测试、CI 与发版的注意事项，见 [docs/development.md](docs/development.md)。
 
 ## 许可与致谢
 
