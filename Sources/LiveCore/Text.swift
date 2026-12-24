@@ -1,0 +1,72 @@
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+
+public enum TextTools {
+    static let confusable: [Character: Character] = ["0": "O", "5": "S", "8": "B", "1": "I", "2": "Z", "6": "G"]
+
+    /// OCR 抖动不该算“文字变了”：统一大小写、去标点、合并易混字符。
+    public static func normalize(_ s: String) -> [Character] {
+        s.uppercased().compactMap { $0.isLetter || $0.isNumber ? (confusable[$0] ?? $0) : nil }
+    }
+
+    /// 0...1，基于编辑距离。
+    public static func similarity(_ a: String, _ b: String) -> Double {
+        let x = normalize(a), y = normalize(b)
+        if x == y { return 1 }
+        if x.isEmpty || y.isEmpty { return 0 }
+        var row = Array(0...y.count)
+        for i in 1...x.count {
+            var prev = row[0]
+            row[0] = i
+            for j in 1...y.count {
+                let cur = row[j]
+                row[j] = min(row[j] + 1, row[j - 1] + 1, prev + (x[i - 1] == y[j - 1] ? 0 : 1))
+                prev = cur
+            }
+        }
+        return 1 - Double(row[y.count]) / Double(max(x.count, y.count))
+    }
+
+    public static func isHan(_ u: Unicode.Scalar) -> Bool { (0x4E00...0x9FFF).contains(u.value) || (0x3400...0x4DBF).contains(u.value) }
+    public static func isKana(_ u: Unicode.Scalar) -> Bool { (0x3040...0x30FF).contains(u.value) }
+    public static func isHangul(_ u: Unicode.Scalar) -> Bool { (0xAC00...0xD7A3).contains(u.value) }
+    public static func isCJK(_ c: Character) -> Bool { c.unicodeScalars.contains { isHan($0) || isKana($0) || isHangul($0) } }
+
+    /// 粗判语种：假名→ja，谚文→ko，汉字→zh，西里尔→ru，其余按拉丁处理。
+    public static func language(_ s: String) -> String {
+        var han = 0, kana = 0, hangul = 0, cyr = 0, latin = 0
+        for u in s.unicodeScalars where u.properties.isAlphabetic {
+            if isKana(u) { kana += 1 } else if isHangul(u) { hangul += 1 } else if isHan(u) { han += 1 }
+            else if (0x400...0x4FF).contains(u.value) { cyr += 1 } else { latin += 1 }
+        }
+        if kana > 0, kana + han >= latin { return "ja" }
+        if hangul > 0, hangul >= latin { return "ko" }
+        if han > 0, han * 2 >= latin { return "zh" }
+        return cyr > latin ? "ru" : "en"
+    }
+
+    /// 数字、单字符、已经是目标语言的文字都不翻。
+    public static func needsTranslation(_ s: String, target: String) -> Bool {
+        let letters = s.filter(\.isLetter)
+        guard letters.count >= 2 || letters.contains(where: isCJK) else { return false }
+        guard letters.count * 3 >= s.filter({ !$0.isWhitespace }).count else { return false }
+        let lang = language(s)
+        return !target.hasPrefix(lang)
+    }
+
+    /// 给 QTS 的查询串：不超过 maxLen，西文在词边界截断。太短的串会到处误匹配，返回 nil。
+    public static func spotQuery(_ s: String, maxLen: Int) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        // 组合字符按标量计，和模型按码位渲染字形一致
+        guard t.unicodeScalars.count == t.count else { return nil }
+        var q = t
+        if t.count > maxLen {
+            q = String(t.prefix(maxLen))
+            if !isCJK(t[t.index(t.startIndex, offsetBy: maxLen)]), let sp = q.lastIndex(of: " "), q.distance(from: q.startIndex, to: sp) >= maxLen / 2 { q = String(q[..<sp]) }
+        }
+        let ink = q.filter { !$0.isWhitespace }.count
+        return ink >= (q.contains(where: isCJK) ? 3 : 4) ? q : nil
+    }
+}

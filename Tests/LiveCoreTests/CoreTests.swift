@@ -1,0 +1,124 @@
+import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+import Testing
+@testable import LiveCore
+
+func line(_ s: String, _ x: Double, _ y: Double, _ w: Double, _ h: Double = 20) -> OCRLine { OCRLine(s, CGRect(x: x, y: y, width: w, height: h)) }
+let screen = CGSize(width: 1280, height: 720)
+
+@Suite struct LayoutTests {
+    @Test func subtitleBecomesOneSentence() {
+        let p = Layout.paragraphs([line("Many years ago, people", 100, 100, 300), line("fought fierce battles to", 90, 124, 320), line("win this land.", 150, 148, 200)])
+        #expect(p.map(\.text) == ["Many years ago, people fought fierce battles to win this land."])
+    }
+    @Test func menuStaysSeparate() {
+        #expect(Layout.paragraphs([line("New Game", 100, 100, 120), line("Continue", 100, 130, 110), line("Settings", 100, 160, 110)]).count == 3)
+    }
+    @Test func splitLineIsRejoined() {
+        #expect(Layout.paragraphs([line("is optional", 208, 101, 100), line("But efficiency", 100, 100, 100)]).map(\.text) == ["But efficiency is optional"])
+    }
+    @Test func farHudValueIsNotJoined() { #expect(Layout.paragraphs([line("Speed", 0, 0, 60), line("120", 300, 0, 40)]).count == 2) }
+}
+
+@Suite struct TextTests {
+    @Test func ocrConfusables() { #expect(TextTools.similarity("SETTINGS", "SETTING5") == 1) }
+    @Test func skipsTargetLanguageAndNumbers() {
+        #expect(!TextTools.needsTranslation("开始游戏", target: "zh-Hans"))
+        #expect(!TextTools.needsTranslation("12:45 / 60", target: "zh-Hans"))
+        #expect(TextTools.needsTranslation("冒険の書をつくる", target: "zh-Hans"))
+        #expect(TextTools.needsTranslation("New Game", target: "zh-Hans"))
+    }
+    @Test func queryCutsAtWord() {
+        #expect(TextTools.spotQuery("Take this rusted key. Beyond the cellar", maxLen: 24) == "Take this rusted key.")
+        #expect(TextTools.spotQuery("OK", maxLen: 24) == nil)
+    }
+}
+
+@Suite struct GeometryTests {
+    @Test func fitRecoversTransform() {
+        let q = Quad(CGRect(x: 10, y: 20, width: 200, height: 30)), m = Similarity(a: 1.2 * cos(0.3), b: 1.2 * sin(0.3), tx: 40, ty: -7)
+        let f = Similarity.fit(q, m.apply(q))
+        #expect(abs(f.scale - 1.2) < 1e-9 && abs(f.angle - 0.3) < 1e-9 && abs(f.tx - 40) < 1e-6)
+        #expect(distance(m.then(m.inverse).apply(q.tl), q.tl) < 1e-9)
+    }
+}
+
+@Suite struct TrackerTests {
+    let hello = line("Careful out there, traveler", 100, 100, 260)
+    func moved(_ dx: Double) -> OCRLine { line(hello.text, 100 + dx, 100, 260) }
+
+    @Test func jitterDoesNotMoveOrRetranslate() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        #expect(t.takePending(target: "zh-Hans").count == 1)
+        t.ingest(Layout.paragraphs([line("Careful out there, travcler", 102, 101, 262)]), capturedAt: 0.3, frame: screen)
+        #expect(t.blocks.count == 1 && t.blocks[0].quad.tl == CGPoint(x: 100, y: 100))
+        #expect(t.takePending(target: "zh-Hans").isEmpty)
+    }
+    @Test func lateOCRKeepsSpotterMotion() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        let b = t.blocks[0]
+        t.observe(b, spots: [Spot(quad: Quad(hello.rect), score: 1)], at: 0.01)
+        t.observe(b, spots: [Spot(quad: Quad(moved(50).rect), score: 1)], at: 0.1)
+        t.observe(b, spots: [Spot(quad: Quad(moved(120).rect), score: 1)], at: 0.2)
+        t.ingest(Layout.paragraphs([moved(50)]), capturedAt: 0.1, frame: screen)  // 0.1 时刻的画面，现在才识别完
+        #expect(t.blocks.count == 1 && abs(t.blocks[0].quad.tl.x - 220) < 1)
+    }
+    @Test func disappearsWhenSpotterLosesIt() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        t.observe(t.blocks[0], spots: [], at: 0.1)
+        #expect(t.blocks[0].visible)
+        t.observe(t.blocks[0], spots: [], at: 0.2)
+        #expect(!t.blocks[0].visible)
+    }
+    @Test func typewriterWaitsUntilStable() {
+        let t = Tracker()
+        func feed(_ s: String, _ at: Double) { t.ingest(Layout.paragraphs([line(s, 100, 100, Double(s.count) * 10)]), capturedAt: at, frame: screen) }
+        feed("Take this", 0); _ = t.takePending(target: "zh-Hans")
+        feed("Take this rusted", 0.2)
+        #expect(t.takePending(target: "zh-Hans").isEmpty)
+        feed("Take this rusted key.", 0.4); feed("Take this rusted key.", 0.6)
+        #expect(t.takePending(target: "zh-Hans").map(\.text) == ["Take this rusted key."])
+        #expect(t.blocks.count == 1)
+    }
+    @Test func staleTranslationIsDropped() {
+        let t = Tracker()
+        t.ingest(Layout.paragraphs([hello]), capturedAt: 0, frame: screen)
+        t.apply("精修", to: 0, revision: 0, refined: true)
+        t.apply("初稿", to: 0, revision: 0, refined: false)
+        t.apply("过期", to: 0, revision: 7, refined: true)
+        #expect(t.blocks[0].translation == "精修")
+    }
+}
+
+@Suite struct TranslationTests {
+    @Test func parseToleratesFencesAndGaps() {
+        #expect(Prompt.parse("```json\n{\"1\":\"你好\",\"3\":5}\n```", items: ["Hello", "x", "y"]) == ["你好", nil, nil])
+        #expect(Prompt.parse("抱歉", items: ["a"]) == [nil])
+    }
+    @Test func cachePersists() throws {
+        let u = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        TranslationCache(url: u).set("k", "值")
+        #expect(TranslationCache(url: u)["k"] == "值")
+        try FileManager.default.removeItem(at: u)
+    }
+}
+
+@Suite struct DecodeTests {
+    @Test func votesRecoverBox() {
+        // 合成一个 20×4 格的匹配区，偏移指向真实四角
+        let box = CGRect(x: 40, y: 40, width: 80, height: 16), q = Quad(box).points
+        func enc(_ v: Double) -> Float { Float((v < 0 ? -1 : 1) * log1p(abs(v) / 4)) }
+        let s = QTSDecode.decode(width: 40, height: 30) { c, y, x in
+            let p = CGPoint(x: (Double(x) + 0.5) * 4, y: (Double(y) + 0.5) * 4)
+            if c == 0 { return box.contains(p) ? 4 : -6 }
+            let k = (c - 1) / 2, t = k < 4 ? q[k] : CGPoint(x: p.x, y: k == 4 ? box.minY : box.maxY)
+            return (c - 1) % 2 == 0 ? enc(t.x - p.x) : enc(t.y - p.y)
+        }
+        #expect(s.count == 1 && zip(s[0].quad.points, q).allSatisfy { distance($0, $1) < 0.01 })
+    }
+}
