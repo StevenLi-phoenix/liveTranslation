@@ -13,9 +13,11 @@ struct Reader {
         let size = f.size
         return try await r.perform(on: f.buffer).compactMap { o in
             guard let c = o.topCandidates(1).first, c.confidence >= 0.4 else { return nil }
-            let b = o.boundingBox.toImageCoordinates(size, origin: .upperLeft)
-            guard b.height >= 9 else { return nil }
-            return OCRLine(c.string, b, c.confidence)
+            let q = Quad(o.topLeft.toImageCoordinates(size, origin: .upperLeft), o.topRight.toImageCoordinates(size, origin: .upperLeft),
+                         o.bottomRight.toImageCoordinates(size, origin: .upperLeft), o.bottomLeft.toImageCoordinates(size, origin: .upperLeft))
+            guard q.height >= 9 else { return nil }
+            let a = atan2(q.tr.y - q.tl.y + q.br.y - q.bl.y, q.tr.x - q.tl.x + q.br.x - q.bl.x)
+            return OCRLine(c.string, CGRect(x: q.center.x - q.width / 2, y: q.center.y - q.height / 2, width: q.width, height: q.height), c.confidence, angle: a)
         }
     }
 }

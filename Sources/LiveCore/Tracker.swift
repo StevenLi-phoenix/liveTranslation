@@ -19,7 +19,8 @@ public final class Block {
 
     init(id: Int, paragraph: Paragraph, t: Double) {
         (self.id, self.paragraph, text) = (id, paragraph, paragraph.text)
-        history = [(t, .identity)]
+        transform = paragraph.pose
+        history = [(t, transform)]
     }
     public var quad: Quad { transform.apply(Quad(paragraph.rect)) }
     public var lineHeight: CGFloat { paragraph.lineHeight * transform.scale }
@@ -45,7 +46,7 @@ public final class Tracker {
     static let accept = 0.55, ocrMissLimit = 2, spotMissLimit = 2
 
     static func score(_ p: Paragraph, _ b: Block, _ predicted: CGRect, _ diagonal: CGFloat) -> Double {
-        let r = p.rect, d = distance(r.mid, predicted.mid), diag = hypot(predicted.width, predicted.height)
+        let r = p.bounds, d = distance(r.mid, predicted.mid), diag = hypot(predicted.width, predicted.height)
         let text = TextTools.similarity(p.text, b.text)
         let i = iou(r, predicted)
         // 文字几乎一致且位移合理：就是同一段在动，不受重叠约束
@@ -83,15 +84,18 @@ public final class Tracker {
         b.ocrMisses = 0; b.spotMisses = 0; b.visible = true
         let old = b.text, new = p.text, sim = TextTools.similarity(old, new)
         // 0.85 以内视为 OCR 抖动，保留旧文字；但逐字打出的对白必须跟进
-        let grew = TextTools.normalize(new).count > TextTools.normalize(old).count + 1
+        let n0 = TextTools.normalize(old), n1 = TextTools.normalize(new)
+        let grew = n1.count > n0.count + 1 || (n1.count > n0.count && n1.starts(with: n0))
         let changed = sim < 0.85 || grew
-        let r = p.rect, h = p.lineHeight
-        let still = distance(r.mid, predicted.mid) < 0.2 * h && abs(r.height - predicted.height) < 0.2 * h && abs(r.width - predicted.width) < max(0.5 * h, 0.05 * predicted.width)
+        let r = p.bounds, h = p.lineHeight
+        // QTS 正盯着时它比 OCR 准：只有明显对不上才重新锚定，否则移动中的译文会反复换行
+        let slack: CGFloat = b.reference != nil ? 0.7 : 0.2
+        let still = distance(r.mid, predicted.mid) < slack * h && abs(r.height - predicted.height) < slack * h && abs(r.width - predicted.width) < max(2.5 * slack * h, 0.05 * predicted.width)
         if changed || !still {
-            let drift = b.transform(at: t0).inverse.then(b.transform)
+            let start = p.pose, moved = start.then(b.transform(at: t0).inverse.then(b.transform))
             b.paragraph = p
-            b.transform = drift
-            b.history = [(t0, .identity), (t0 + 1e-3, drift)]
+            b.transform = moved
+            b.history = [(t0, start), (t0 + 1e-3, moved)]
             b.reference = nil
         }
         if changed {
@@ -99,9 +103,18 @@ public final class Tracker {
             b.revision += 1
             b.refined = false
             b.stable = !(grew && sim > 0.3)
-            if sim < 0.5, !grew { b.translation = nil }
+            // 逐字打出时先露出原文，停稳再贴；只差一两个字母的补全保留旧译文，免得闪
+            if grew ? n1.count > n0.count + 2 : sim < 0.5 { b.translation = nil }
         } else { b.stable = true }
     }
+
+    /// 在 OCR 那一帧上量出参考框：之后每帧都和它比，识别延迟不会变成位置偏差。
+    public func calibrate(_ b: Block, spots: [Spot], capturedAt t0: Double) {
+        let m = b.transform(at: t0), line = m.apply(Quad(b.paragraph.lines.max { $0.text.count < $1.text.count }!.rect))
+        guard b.reference == nil, let s = spots.min(by: { distance($0.quad.tl, line.tl) < distance($1.quad.tl, line.tl) }), distance(s.quad.tl, line.tl) < 1.5 * b.lineHeight else { return }
+        b.reference = m.inverse.apply(s.quad)
+    }
+    public func needsCalibration(_ b: Block) -> Bool { b.reference == nil }
 
     /// QTS 在 t 时刻看到（或没看到）这段文字。
     public func observe(_ b: Block, spots: [Spot], at t: Double) {

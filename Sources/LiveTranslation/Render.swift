@@ -5,7 +5,7 @@ import LiveCore
 
 /// 离线模式：视频进，贴好译文的视频出。时间轴按视频时间走，OCR 结果照真实延迟迟到，和实时效果一致。
 enum Render {
-    static func run(input: URL, output: URL, start: Double, duration: Double, crop: CGRect?, options: Engine.Options, fps: Double) async throws {
+    static func run(input: URL, output: URL, start: Double, duration: Double, crop: CGRect?, options: Engine.Options, fps: Double, dump: URL?) async throws {
         let engine = Engine(spotter: try Spotter(models: Paths.models))
         engine.options = options
         await engine.warmUp()
@@ -22,7 +22,7 @@ enum Render {
         let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: W, kCVPixelBufferHeightKey as String: H, kCVPixelBufferCGImageCompatibilityKey as String: true, kCVPixelBufferCGBitmapContextCompatibilityKey as String: true]
         let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: win, sourcePixelBufferAttributes: attrs)
         writer.add(win); writer.startWriting(); writer.startSession(atSourceTime: .zero)
-        var pending: (Frame, [Paragraph], Double)?, n = 0, spotMs = [Double](), ocrMs = [Double](), lastSpot = 0
+        var pending: (Frame, [Paragraph], Double)?, n = 0, spotMs = [Double](), ocrMs = [Double](), lastSpot = 0, rows: [[String: Any]] = []
         func context(_ b: CVPixelBuffer) -> CGContext {
             CGContext(data: CVPixelBufferGetBaseAddress(b), width: W, height: H, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
         }
@@ -40,6 +40,7 @@ enum Render {
             if pending == nil, engine.shouldRead(f) { let p = await engine.read(f); ocrMs.append(engine.stats.ocrMs); pending = (f, p, t + engine.stats.ocrMs / 1000) }
             engine.track(f)
             if engine.stats.spot != lastSpot { lastSpot = engine.stats.spot; spotMs.append(engine.stats.spotMs) }
+            rows.append(["t": t, "blocks": engine.tracker.blocks.filter { $0.visible && $0.translation != nil }.map { ["text": $0.text, "x": $0.quad.center.x, "y": $0.quad.center.y] as [String: Any] }])
             let g = context(b!)
             g.translateBy(x: 0, y: CGFloat(H)); g.scaleBy(x: 1, y: -1)
             for s in engine.stickers(scale: 2) {
@@ -54,6 +55,7 @@ enum Render {
             ad.append(b!, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: CMTimeScale(fps)))
             n += 1
         }
+        if let dump { try JSONSerialization.data(withJSONObject: rows).write(to: dump) }
         win.markAsFinished(); await writer.finishWriting()
         func mid(_ v: [Double]) -> Int { v.isEmpty ? 0 : Int(v.sorted()[v.count / 2]) }
         print("帧 \(n)｜OCR \(ocrMs.count) 次，中位 \(mid(ocrMs)) ms｜QTS \(spotMs.count) 次，中位 \(mid(spotMs)) ms｜LLM \(engine.stats.llmError ?? (options.llm.ready ? "正常" : "未启用"))")

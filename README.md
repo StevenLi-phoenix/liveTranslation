@@ -1,0 +1,60 @@
+<p align="center"><img src="docs/before-after.jpg" width="800" alt="左：原画面；右：译文贴在原位，跟着对话框移动、跟着标题旋转"></p>
+
+# 实时翻译
+
+macOS 菜单栏工具。把最前面那个窗口里的外文换成译文，贴在原来的位置，用原来的配色。游戏、软件、视频、图片里的字都行，不注入进程、不改文件。
+
+| 按键 | 作用 |
+|---|---|
+| ⇧⌥T | 开 / 关 |
+| 按住 ⌥` | 看原文 |
+
+## 和常见的 OCR 翻译工具有什么不同
+
+- **译文跟着字走**：对话框移动、标题缩放旋转，译文同步变换。测试片段里的跟踪误差中位数 0.5 px（离线逐帧测量，不含实时延迟）。
+- **按句子翻译**：折行的字幕先拼成整句，竖排菜单保持独立。逐字打出的对白等停稳再翻。
+- **先快后好**：系统离线翻译先出初稿；填了接口的话，大模型带着同屏上下文精修后替换。同一句第二次出现直接用缓存。
+- **静止画面几乎不耗电**：文字所在区域的像素没变就不推理。
+
+## 工作原理
+
+```
+抓窗口 30 fps ─┬─ 画面变了 ─→ Vision OCR（约 100 ms）─→ 拼句 ─→ 离线初稿 ─→ LLM 精修
+               └─ 文字动了 ─→ QTS（约 36 ms，同时盯 6 条）─→ 四角 ─→ 贴字
+```
+
+逐帧定位用 [QTS](https://github.com/StevenLi-phoenix/qts-query-text-spotting)。上游把词表编译进模型，换词要重新转换；`tools/export_qts.py` 把与词有关的量全部改成输入，一张图随时换词，与原模型的数值差 2e-6。
+
+## 构建
+
+需要 macOS 26、Apple 芯片、Xcode、uv。
+
+```bash
+scripts/setup_models.sh   # 一次性，生成 Models/
+scripts/build_app.sh      # 输出 dist/LiveTranslation.app
+```
+
+首次开启要在“系统设置 → 隐私与安全性 → 屏幕录制”里允许。离线语言包在“系统设置 → 通用 → 语言与地区 → 翻译语言”下载。
+
+大模型精修（可选，任意 OpenAI 兼容接口）在设置里填；屏幕上的文字会发给该接口。也可以从环境变量存进钥匙串：
+
+```bash
+dist/LiveTranslation.app/Contents/MacOS/LiveTranslation --store-key MY_KEY --llm-base https://…/v1 --llm-model 模型名
+```
+
+## 开发
+
+```bash
+swift test
+.build/release/LiveTranslation --render in.mp4 --out out.mp4 --duration 10 --dump dump.json   # 离线跑整条链路，不需要屏幕录制权限
+tools/make_testclip.py clip.mp4 && tools/score_testclip.py clip.mp4.json dump.json            # 压力测试与误差
+log stream --predicate 'subsystem == "local.livetranslation"'
+```
+
+`Sources/LiveCore` 只依赖 Foundation；移植到其他平台时替换 `Sources/LiveTranslation` 里的抓屏、OCR、浮层。
+
+## 已知限制
+
+- 少于 4 个字母（中日韩 3 个字）的短词不跟踪移动，等下一次 OCR 更新位置。
+- 同时移动的文字超过 6 条时轮流更新。
+- 艺术字和低于 9 px 的小字取决于系统 OCR 能否认出。

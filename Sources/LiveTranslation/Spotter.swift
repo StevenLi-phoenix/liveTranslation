@@ -17,6 +17,7 @@ final class Spotter {
     private let image, tok, q, pad, use, pos, pw, sw: MLMultiArray
     private let feed: MLDictionaryFeatureProvider
     private(set) var lastMs = 0.0
+    private let lock = NSLock()
 
     init(models: URL) throws {
         meta = try JSONDecoder().decode(Meta.self, from: Data(contentsOf: models.appending(path: "meta.json")))
@@ -73,6 +74,7 @@ final class Spotter {
 
     /// region：只看画面的这一块。小区域按原分辨率送进网络，4K 窗口里的小字也看得清。
     func spot(_ queries: [String], in frame: Frame, region: CGRect) throws -> [[Spot]] {
+        lock.lock(); defer { lock.unlock() }
         let t0 = now(), (W, H, K, L, D) = (meta.size[0], meta.size[1], meta.k, meta.length, meta.tok_dim)
         let scale = min(1, min(CGFloat(W) / region.width, CGFloat(H) / region.height))
         CVPixelBufferLockBaseAddress(frame.buffer, .readOnly)

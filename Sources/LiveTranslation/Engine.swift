@@ -26,7 +26,7 @@ final class Engine: @unchecked Sendable {
     /// 系统第一次为本程序装载 OCR 模型可能要几十秒，放在启动时做掉。
     func warmUp() async {
         let t = now(), text = Paragraph(lines: [OCRLine("Press any key to start", CGRect(x: 40, y: 40, width: 420, height: 34))])
-        guard let img = Painter.image(text.lines[0].text, text, Palette(background: SIMD3(0, 0, 0), foreground: SIMD3(255, 255, 255), uniform: true), scale: 1) else { return }
+        guard let img = Painter.image(text.lines[0].text, text, Palette(background: SIMD3(0, 0, 0), foreground: SIMD3(255, 255, 255)), scale: 1) else { return }
         var pb: CVPixelBuffer?
         CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
         guard let pb else { return }
@@ -76,6 +76,21 @@ final class Engine: @unchecked Sendable {
                 if l.revision != b.revision || l.palette == nil { l.palette = Painter.palette(b.paragraph, in: f); l.revision = b.revision; l.print = [] }
             }
         }
+        calibrate(f)
+    }
+    private func calibrate(_ f: Frame) {
+        guard let spotter else { return }
+        let todo = lock.withLock { tracker.blocks.filter { tracker.needsCalibration($0) && $0.visible && TextTools.needsTranslation($0.text, target: options.target) }
+            .compactMap { b in b.spotQuery(maxLen: spotter.meta.length).map { (b, $0, region([b], f)) } } }
+        // 太多就先管最先出现的，剩下的由下一次 OCR 补
+        for i in stride(from: 0, to: min(todo.count, spotter.meta.k * 3), by: spotter.meta.k) {
+            let part = Array(todo[i..<min(i + spotter.meta.k, todo.count)])
+            guard let r = try? spotter.spot(part.map(\.1), in: f, region: part.reduce(.null) { $0.union($1.2) }) else { return }
+            lock.withLock { for ((b, _, _), s) in zip(part, r) { tracker.calibrate(b, spots: s, capturedAt: f.time) } }
+        }
+    }
+    private func region(_ blocks: [Block], _ f: Frame) -> CGRect {
+        blocks.reduce(CGRect.null) { let m = max(5 * $1.lineHeight, 90); return $0.union($1.quad.bounds.insetBy(dx: -m, dy: -m)) }.intersection(CGRect(origin: .zero, size: f.size)).integral
     }
 
     // MARK: 盯
@@ -94,8 +109,7 @@ final class Engine: @unchecked Sendable {
             if let q = b.spotQuery(maxLen: spotter.meta.length) { if picked.count < spotter.meta.k { picked.append((b, q)) } }
             else if difference(f.fingerprint(b.quad.bounds), look(b).print) > 25 { tracker.hide(b); lost = true }
         }
-        let full = CGRect(origin: .zero, size: f.size)
-        let region = picked.reduce(CGRect.null) { let m = max(5 * $1.0.lineHeight, 90); return $0.union($1.0.quad.bounds.insetBy(dx: -m, dy: -m)) }.intersection(full).integral
+        let region = region(picked.map(\.0), f)
         lock.unlock()
         guard !picked.isEmpty, !region.isNull, region.width > 8, region.height > 8 else { return }
         do {
