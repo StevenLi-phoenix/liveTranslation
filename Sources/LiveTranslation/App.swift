@@ -103,8 +103,23 @@ struct SettingsView: View {
         icon()
         HotKeys.shared.add(kVK_ANSI_T, optionKey | shiftKey) { [weak self] down in if down { self?.model.toggle() } }
         HotKeys.shared.add(kVK_ANSI_Grave, optionKey) { [weak self] down in self?.model.session.peek(down) }
-        if let i = CommandLine.arguments.firstIndex(of: "--start-pid"), i + 1 < CommandLine.arguments.count, let p = pid_t(CommandLine.arguments[i + 1]) { model.toggle(pid: p) }  // 自动化测试用：只认这个进程
+        automation()
         if CommandLine.arguments.contains("--settings") { settings() }
+    }
+    /// 自动化：--start-pid 只认这个进程；--app-name 游戏名（播放录像时进程名没有意义）；--record 文件 --seconds 秒数，录完退出。
+    private func automation() {
+        let a = CommandLine.arguments
+        func arg(_ k: String) -> String? { a.firstIndex(of: k).flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } }
+        guard let p = arg("--start-pid").flatMap({ pid_t($0) }) else { return }
+        model.session.appName = arg("--app-name")
+        model.toggle(pid: p)
+        guard let out = arg("--record"), let sec = arg("--seconds").flatMap({ Double($0) }) else { return }
+        Task {
+            while model.warming || model.session.current == nil { try? await Task.sleep(for: .milliseconds(30)) }
+            guard let t = model.session.current else { return }
+            do { try await Recorder().record(pid: p, area: t.frame, scale: 2, to: URL(filePath: out), seconds: sec) } catch { log.error("录制失败：\(error.localizedDescription, privacy: .public)") }
+            NSApp.terminate(nil)
+        }
     }
     private func icon() {
         let name = model.problem != nil ? "exclamationmark.bubble" : model.running ? "character.bubble.fill" : "character.bubble"

@@ -10,6 +10,8 @@ enum Windows {
         guard let app = NSWorkspace.shared.frontmostApplication?.processIdentifier, app != getpid(), pid == nil || pid == app else { return nil }
         return list(.optionOnScreenOnly).first { $0.pid == app && $0.frame.width > 200 && $0.frame.height > 150 }
     }
+    /// 指定进程的主窗口，不要求它在最前面（自动化录制用）。
+    static func main(of pid: pid_t) -> Target? { list(.optionOnScreenOnly).first { $0.pid == pid && $0.frame.width > 200 && $0.frame.height > 150 } }
     static func find(_ id: CGWindowID) -> Target? { list([.optionIncludingWindow], id).first }
     private static func list(_ o: CGWindowListOption, _ id: CGWindowID = kCGNullWindowID) -> [Target] {
         (CGWindowListCopyWindowInfo([o, .excludeDesktopElements], id) as? [[String: Any]] ?? []).compactMap { w in

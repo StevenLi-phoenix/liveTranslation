@@ -52,6 +52,7 @@ swift test
 .build/release/LiveTranslation --render in.mp4 --out out.mp4 --duration 10 --dump dump.json   # 离线跑整条链路，不需要屏幕录制权限
 tools/make_testclip.py clip.mp4 && tools/score_testclip.py clip.mp4.json dump.json            # 压力测试与误差
 swiftc -O -o /tmp/ltsource tools/testsource.swift && tools/live_record.sh /tmp/ltsource rec.mov  # 实机录屏
+# 只收目标窗口与译文两者的画面，不抢焦点：open -n -g dist/LiveTranslation.app --args --start-pid <pid> --app-name 游戏名 --record out.mov --seconds 20
 tools/count_frames.py rec.mov; tools/measure_jitter.py rec.mov sheet.jpg 60                     # 真实帧率与抖动
 log stream --predicate 'subsystem == "local.livetranslation"'
 ```

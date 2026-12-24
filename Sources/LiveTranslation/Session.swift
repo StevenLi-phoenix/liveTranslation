@@ -10,7 +10,9 @@ import LiveCore
 @MainActor final class Session: NSObject {
     static let delay = 0.05, linger = 0.6
     private let engine: Engine, overlay = Overlay()
-    private var capture: Capture?, target: Target?, link: CADisplayLink?, switching = false, pid: pid_t?, ticks = 0
+    private var capture: Capture?, target: Target?, link: CADisplayLink?, switching = false, pid: pid_t?, ticks = 0, pinned = false
+    var appName: String?
+    var current: Target? { target }
     private var syncUntil = 0.0, shown: Frame?, painted = 0, paintedSince = 0.0
     private let work = DispatchQueue(label: "track", qos: .userInteractive)
     private let spotWork = DispatchQueue(label: "spot", qos: .userInteractive)
@@ -25,7 +27,7 @@ import LiveCore
 
     func start(pid only: pid_t? = nil) {
         engine.reset()
-        pid = only; ticks = 0; syncUntil = 0
+        pid = only; pinned = only != nil; ticks = 0; syncUntil = 0
         link = NSScreen.main?.displayLink(target: self, selector: #selector(frameTick))
         link?.add(to: .main, forMode: .common)
     }
@@ -45,7 +47,7 @@ import LiveCore
         ticks += 1
         draw()
         // 同一个 app 换了窗口才换目标；每秒查几次就够
-        if target == nil || ticks % 20 == 0, !switching, let f = Windows.front(of: pid), f.id != target?.id { pid = f.pid; attach(f); return }
+        if target == nil || ticks % 20 == 0, !switching, let f = pinned ? Windows.main(of: pid!) : Windows.front(of: pid), f.id != target?.id { pid = f.pid; attach(f); return }
         guard ticks % 2 == 0, let t = target else { return }
         guard let n = Windows.find(t.id) else { overlay.close(); return }
         if n.frame.size != t.frame.size { capture?.resize(n.frame.size, scale: scale); engine.reset(); syncUntil = 0; gate.withLock { queue = [] } }
@@ -58,7 +60,7 @@ import LiveCore
     private func attach(_ t: Target) {
         switching = true
         capture?.stop(); overlay.close(); engine.reset()
-        engine.options.app = t.app
+        engine.options.app = appName ?? t.app
         target = t; shown = nil; syncUntil = 0
         let c = Capture(), g = gate.withLock { generation += 1; latest = nil; queue = []; return generation }
         c.onFrame = { [weak self] f in self?.receive(f, g) }
