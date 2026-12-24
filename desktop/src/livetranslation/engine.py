@@ -15,7 +15,7 @@ from .core import text as T
 from .core.geometry import Quad, Rect, Similarity
 from .core.layout import Paragraph
 from .core.tracker import Block, Tracker
-from .imaging import Frame, Palette, difference, palette, register
+from .imaging import Frame, Palette, difference, palette, register_turn
 from .reader import Reader
 from .spotter import Spotter
 from .translator import Cache
@@ -129,9 +129,10 @@ class Engine:
         r = p.bounds
         for (t0, a), (t1, b) in zip(path, path[1:]):
             dt = max(t1 - t0, 1e-3)
-            d = register(a, b, Rect(r.x + state[0], r.y + state[1], r.w, r.h), (state[2] * dt, state[3] * dt))
-            out.append((t1, d))
-            if d:
+            step = register_turn(a, b, Rect(r.x + state[0], r.y + state[1], r.w, r.h), (state[2] * dt, state[3] * dt))
+            out.append((t1, step))
+            if step:
+                d = step[0]
                 state[:] = [state[0] + d[0], state[1] + d[1], d[0] / dt, d[1] / dt]
 
     def _catch_up(self, ps: list[Paragraph], f: Frame) -> dict[int, list]:
@@ -172,17 +173,17 @@ class Engine:
                 continue
             # 上面那段计算期间又过了几帧，接着补到最新
             done = steps[-1][0]
-            state = [sum(d[k] for _, d in steps if d) for k in (0, 1)] + [0.0, 0.0]
+            state = [sum(s[0][k] for _, s in steps if s) for k in (0, 1)] + [0.0, 0.0]
             if len(steps) > 1 and steps[-1][1]:
                 dt = max(steps[-1][0] - steps[-2][0], 1e-3)
-                state[2:] = [v / dt for v in steps[-1][1]]
+                state[2:] = [v / dt for v in steps[-1][1][0]]
             rest = [x for x in tail if x[0] >= done]
             if self.previous and (not rest or self.previous.time > rest[-1][0]):
                 rest.append((self.previous.time, self.previous.green))
             self._follow(b.paragraph, rest, state, steps)
-            for t, d in steps:
-                self.tracker.advance(b, d, t)
-            self.look(b).unsure = any(d is None for _, d in steps)
+            for t, s in steps:
+                self.tracker.advance(b, s[0] if s else None, t, s[1] if s else None)
+            self.look(b).unsure = any(s is None for _, s in steps)
         self.trail, self.trailing = [], False
 
     def calibrate(self, f: Frame) -> None:
@@ -218,10 +219,11 @@ class Engine:
                 if difference(f.fingerprint(area), prior.fingerprint(area)) <= 0.6:
                     self.tracker.advance(b, (0, 0), f.time)
                     continue
-                d = register(prior.green, f.green, area, l.velocity)
+                step = register_turn(prior.green, f.green, area, l.velocity)
+                d, turn = step or (None, None)
                 l.velocity = d or (0.0, 0.0)
                 l.unsure |= d is None
-                self.tracker.advance(b, d, f.time)
+                self.tracker.advance(b, d, f.time, turn)
             self.stats.flow_ms = max(self.stats.flow_ms * 0.95, (time.perf_counter() - t0) * 1000)
 
     def spot(self, f: Frame) -> bool:

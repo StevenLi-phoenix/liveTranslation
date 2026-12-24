@@ -213,14 +213,16 @@ class Tracker:
             b.reference = m.inverse.quad(s.quad)
             b.locked, b.corrected = True, t0
 
-    def advance(self, b: Block, delta: Point | None, t: float) -> None:
-        """逐帧跟踪：delta 是像素配准量出的位移，None 表示没配上（先停在原处，等 QTS 纠正）。"""
-        if delta is None or (math.hypot(*delta) < 0.25 and not b.is_moving(t)):
+    def advance(self, b: Block, delta: Point | None, t: float, turn: tuple[float, float] | None = None) -> None:
+        """逐帧跟踪：delta 是像素配准量出的位移，None 表示没配上（先停在原处，等 QTS 纠正）。
+        turn 是量出的（缩放比，转角）；没量就按 QTS 估出的速率接着转。"""
+        if delta is None or (math.hypot(*delta) < 0.25 and turn in (None, (1.0, 0.0)) and not b.is_moving(t)):
             b.hold(t)
             return
         m, c = b.transform, b.paragraph.rect.mid
         p, dt = m.pt(c), min(max(t - b.last_observed, 0), 0.1)
-        b.move(Similarity.around(m.scale * math.exp(b.zoom * dt), m.angle + b.spin * dt, c, (p[0] + delta[0], p[1] + delta[1])), t)
+        zoom, spin = turn or (math.exp(b.zoom * dt), b.spin * dt)
+        b.move(Similarity.around(m.scale * zoom, m.angle + spin, c, (p[0] + delta[0], p[1] + delta[1])), t)
 
     def observe(self, b: Block, spots: list[Spot], t: float) -> bool:
         """QTS 在 t 时刻看到（或没看到）这段文字。结果总是晚到，所以回头修正 t 前后的轨迹。返回是否真的看到了。"""

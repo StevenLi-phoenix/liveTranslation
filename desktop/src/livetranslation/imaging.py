@@ -1,6 +1,7 @@
 """一帧画面和贴着像素做的事：指纹、配准、取色、量空隙。"""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import cv2
@@ -70,6 +71,24 @@ def register(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Point | 
 
         return (gx + i - reach + sub(float(cost[j, i - 1]), float(cost[j, i + 1])), gy + j - reach + sub(float(cost[j - 1, i]), float(cost[j + 1, i])))
     return None
+
+
+Step = tuple[Point, tuple[float, float] | None]  # 中心位移，(缩放比, 转角) 或没量
+
+
+def register_turn(a: np.ndarray, b: np.ndarray, area: Rect, guess: Point) -> Step | None:
+    """长条文字左右两半各配准一次，由两个位移算出旋转和缩放；短的只量平移。"""
+    if area.w >= 6 * min(area.h, 40) and area.w >= 160:
+        half = area.w / 2
+        l = register(a, b, Rect(area.x, area.y, half, area.h), guess)
+        r = register(a, b, Rect(area.x + half, area.y, half, area.h), guess) if l else None
+        if l and r:
+            dx, dy = r[0] - l[0], r[1] - l[1]
+            turn = (math.hypot(half + dx, dy) / half, math.atan2(dy, half + dx)) if math.hypot(dx, dy) > 0.1 else (1.0, 0.0)
+            if abs(turn[0] - 1) < 0.15 and abs(turn[1]) < 0.15:
+                return ((l[0] + r[0]) / 2, (l[1] + r[1]) / 2), turn
+    d = register(a, b, area, guess)
+    return (d, None) if d else None
 
 
 @dataclass

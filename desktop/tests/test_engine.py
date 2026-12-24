@@ -99,6 +99,23 @@ def test_slow_ocr_catches_up(scene, parts):
         assert b.is_moving(39 / 30)
 
 
+def test_rotating_title_followed_without_spotter(scene, parts):
+    """QTS 在慢机器上几百毫秒才来一次，旋转和缩放要靠逐帧配准自己跟住。"""
+    import math
+
+    e = Engine(parts[0], None, Fake(testsource.TABLE, 0), Cache(None))
+    f = scene(0.0)
+    e.flow(f)
+    e.ingest(e.read(f), f)
+    b = next(b for b in e.tracker.blocks if b.text.startswith("Dragon"))
+    a0 = b.pose(0.0).angle
+    for i in range(1, 61):
+        e.flow(scene(i / 60))
+    m = b.pose(1.0)
+    assert abs(m.angle - a0 - 0.12 * math.sin(1.2)) < 0.012, m.angle
+    assert abs(m.scale - (0.85 + 0.2 * math.sin(1)) / 0.85) < 0.03, m.scale
+
+
 def test_unchanged_lines_are_not_recognized_again(scene, parts):
     r = parts[0]
     r.seen.items.clear()

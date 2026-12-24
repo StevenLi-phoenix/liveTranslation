@@ -23,7 +23,7 @@ from .translator import Cache, Fake
 
 log = logging.getLogger(__name__)
 SHOTS = 8
-LEFTOVER = ("Dragon", "GUARD", "northern", "storm", "MERCHANT", "potions", "sunset", "New Game", "Settings", "Desktop")
+LEFTOVER = ("Drag", "mplete", "GUARD", "northern", "storm", "MERCHANT", "potions", "sunset", "New Game", "Settings", "Desktop")
 
 
 def self_command(*args: str) -> list[str]:
